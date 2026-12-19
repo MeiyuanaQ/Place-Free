@@ -15,8 +15,12 @@ import org.joml.Quaternionfc;
 public record PlacementRotation(float x, float y, float z) {
     public static final PlacementRotation IDENTITY = new PlacementRotation(0.0F, 0.0F, 0.0F);
 
-    /** The 1-degree grid: one wheel notch (client) and the server snap share it (issues 10/11). */
+    /** Normal wheel and release-grid rotation: 48 steps per turn. */
+    public static final float NORMAL_STEP_DEGREES = 7.5F;
+    /** Fine wheel and release-grid rotation. */
     public static final float STEP_DEGREES = 1.0F;
+    /** Finest common authoritative grid: contains both 1-degree and 7.5-degree gestures. */
+    public static final float STORAGE_STEP_DEGREES = 0.5F;
 
     public boolean isIdentity() {
         return this.x == 0.0F && this.y == 0.0F && this.z == 0.0F;
@@ -79,7 +83,7 @@ public record PlacementRotation(float x, float y, float z) {
 
     /**
      * Every finite angle wrapped to [0, 360) without grid snapping; a non-finite angle becomes 0.
-     * The settled-pose trust boundary normalizes physics output this way (the 1-degree placement
+     * The settled-pose trust boundary normalizes physics output this way (the half-degree placement
      * snap belongs to {@code PlacementService.sanitizeRotation} alone). Canonical input is
      * returned as-is; -0 canonicalizes to +0 so record equality with {@link #IDENTITY} holds.
      */

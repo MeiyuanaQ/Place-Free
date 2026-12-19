@@ -13,8 +13,12 @@ public record PlacementTransform(PlacementRotation rotation, float scale) {
     /** Fresh item presses start at half linear scale, i.e. (1/2)^3 = 1/8 of the block volume. */
     public static final PlacementTransform ITEM_DEFAULT = new PlacementTransform(PlacementRotation.IDENTITY, 0.5F);
 
-    /** Spec Q5: one wheel notch steps the scale by 0.25 (issue 32: step-only, no fine mode). */
+    /** Normal wheel and release-grid scale step. */
     public static final float SCALE_STEP = 0.25F;
+    /** Sneak wheel and release-grid scale step. */
+    public static final float FINE_SCALE_STEP = 0.05F;
+    /** Finest common authoritative grid, shared by both scale gestures. */
+    private static final float STORAGE_SCALE_STEP = 0.05F;
     /** Spec Q5 block-placement range. */
     public static final float BLOCK_MIN_SCALE = 0.5F;
     public static final float BLOCK_MAX_SCALE = 1.0F;
@@ -41,17 +45,24 @@ public record PlacementTransform(PlacementRotation rotation, float scale) {
     }
 
     /**
-     * Trust-boundary sanitize shared by the client session adjustment and the server placement
-     * service: non-finite input becomes 1; finite input snaps to the nearest {@link #SCALE_STEP}
-     * then clamps to the placement's spec Q5 range, so a forged request can never smuggle an
-     * off-grid or out-of-range scale into storage.
+     * Trust-boundary sanitize: non-finite input becomes 1; finite input uses the finest common
+     * storage grid, then clamps to the placement's range. Gesture-specific snapping belongs to
+     * {@link #snapScale(float, float, float, float)}.
      */
     public static float sanitizeScale(float scale, float minScale, float maxScale) {
         if (!Float.isFinite(scale)) {
             return 1.0F;
         }
-        long steps = Math.round(scale / (double) SCALE_STEP);
-        float snapped = steps * SCALE_STEP;
+        return snapScale(scale, STORAGE_SCALE_STEP, minScale, maxScale);
+    }
+
+    /** Snaps a finite scale to an explicit gesture grid, then clamps it to the form's range. */
+    public static float snapScale(float scale, float step, float minScale, float maxScale) {
+        // 0.05F is slightly above 1/20; using its binary value would round exact half steps
+        // such as 0.625 / 0.05 = 12.5 down. Keep the public float constant, calculate on 0.05D.
+        double gridStep = step == FINE_SCALE_STEP ? 0.05D : step;
+        long steps = Math.round(scale / gridStep);
+        float snapped = (float) (steps * gridStep);
         return Math.max(minScale, Math.min(maxScale, snapped));
     }
 

@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.youthxin.placefree.placement.BlockPlacement;
 import com.youthxin.placefree.placement.ItemPlacement;
 import com.youthxin.placefree.placement.Placement;
@@ -19,6 +20,7 @@ import com.youthxin.placefree.testsupport.NeoForgeTestBootstrap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -33,8 +35,9 @@ import org.junit.jupiter.api.Test;
 /**
  * Headless state machine of the world selection: the entry chord's select/toggle/transfer/no-op
  * decisions, the entry+sneak individual outline clear, screen hiding and record loss, constrained
- * move/ring/scale drags (1/64 or sprint whole-block centers, 1°/90° rotation grid,
- * 0.25 scale steps with form clamps), continuous visual pose independent of those commit grids,
+ * move/ring/scale drags (normal 1/16, sneak 1/64 or sprint whole-block centers; normal 7.5°,
+ * sneak 1° or sprint 90° rotation; normal/sprint 0.25 or sneak 0.05 scale steps with form clamps),
+ * continuous visual pose independent of those commit grids,
  * and the GesturePose-backed release-only commit, echo gate, owed flush and foreign-write rebase.
  * The Minecraft adapters stay out; the core takes plain values and the wire sends are recorded
  * through the sender seams.
@@ -213,17 +216,32 @@ class PlacementSelectionTest {
     }
 
     private static boolean wheel(Aim aim, double scrollDeltaY, long now) {
-        return wheel(aim, scrollDeltaY, false, now);
+        return wheel(aim, scrollDeltaY, false, false, REACH, now);
     }
 
     private static boolean wheel(Aim aim, double scrollDeltaY, boolean sprintHeld, long now) {
-        return wheel(aim, scrollDeltaY, sprintHeld, REACH, now);
+        return wheel(aim, scrollDeltaY, false, sprintHeld, REACH, now);
+    }
+
+    private static boolean wheel(
+            Aim aim, double scrollDeltaY, boolean sneakHeld, boolean sprintHeld, long now) {
+        return wheel(aim, scrollDeltaY, sneakHeld, sprintHeld, REACH, now);
     }
 
     private static boolean wheel(
             Aim aim, double scrollDeltaY, boolean sprintHeld, double reachRange, long now) {
+        return wheel(aim, scrollDeltaY, false, sprintHeld, reachRange, now);
+    }
+
+    private static boolean wheel(
+            Aim aim,
+            double scrollDeltaY,
+            boolean sneakHeld,
+            boolean sprintHeld,
+            double reachRange,
+            long now) {
         return PlacementSelection.scrollCore(
-                scrollDeltaY, false, sprintHeld, false,
+                scrollDeltaY, sneakHeld, sprintHeld, false, false,
                 aim.eye(), aim.eye(), aim.dir(), reachRange, now);
     }
 
@@ -236,7 +254,7 @@ class PlacementSelectionTest {
 
     private static Placement echoedInitialRingStep() {
         return new BlockPlacement(CENTER_A, Blocks.STONE.defaultBlockState(),
-                new PlacementTransform(new PlacementRotation(0.0F, 0.0F, 1.0F), 1.0F));
+                new PlacementTransform(new PlacementRotation(0.0F, 0.0F, 7.5F), 1.0F));
     }
 
     private static void assertRotationEquals(PlacementRotation expected, PlacementRotation actual) {
@@ -418,7 +436,7 @@ class PlacementSelectionTest {
         // In-flight ticks without a rejection keep the prediction and the drag alive.
         this.dragTick(0.9, 1010L);
         assertTrue(PlacementSelection.view().dragging());
-        assertEquals(new PlacementPos(58, 32, 32), PlacementSelection.view().preview().center());
+        assertEquals(new PlacementPos(56, 32, 32), PlacementSelection.view().preview().center());
         assertEquals(1, this.sent.size(), "an in-flight wheel request does not enable drag packets");
 
         PlacementSelection.onTransformRejected(this.blockA);
@@ -536,7 +554,7 @@ class PlacementSelectionTest {
                 this.blockA, false, REACH, 1020L);
 
         assertTrue(PlacementSelection.view().dragging());
-        assertEquals(new PlacementPos(58, 32, 32), PlacementSelection.view().preview().center());
+        assertEquals(new PlacementPos(56, 32, 32), PlacementSelection.view().preview().center());
         assertEquals(1, this.sent.size(), "an unrelated rejection does not release the owed step");
     }
 
@@ -682,7 +700,7 @@ class PlacementSelectionTest {
                 "the object and gizmo share the unsnapped visual center without sneak");
         assertEquals(0.5, PlacementSelection.view().center().y, 1.0E-9);
         assertEquals(0.5, PlacementSelection.view().center().z, 1.0E-9);
-        assertEquals(new PlacementPos(53, 32, 32), PlacementSelection.view().preview().center(),
+        assertEquals(new PlacementPos(52, 32, 32), PlacementSelection.view().preview().center(),
                 "the record anchor remains quantized for identity, culling and lighting");
         assertTrue(this.sent.isEmpty(), "moving the drag sends no intermediate packet");
 
@@ -697,7 +715,7 @@ class PlacementSelectionTest {
         assertEquals(1, this.sent.size(), "release sends the final quantized pose once");
         PlacementTransformPayload payload = this.sent.get(0);
         assertSame(this.blockA, payload.original());
-        assertEquals(new PlacementPos(53, 32, 32), payload.center(),
+        assertEquals(new PlacementPos(52, 32, 32), payload.center(),
                 "the independent commit remains on the 1/64 grid");
     }
 
@@ -710,7 +728,7 @@ class PlacementSelectionTest {
         this.dragTick(0.83, 1000L);
         assertSame(this.blockA, PlacementSelection.view().suppressed());
         Placement preview = PlacementSelection.view().preview();
-        assertEquals(new PlacementPos(53, 32, 32), preview.center());
+        assertEquals(new PlacementPos(52, 32, 32), preview.center());
         assertEquals(this.blockA.state(), ((BlockPlacement) preview).state());
 
         PlacementSelection.tickCore(false, false, false, false, eyeX(0.83), eyeX(0.83), DIR,
@@ -719,7 +737,7 @@ class PlacementSelectionTest {
         assertNotNull(PlacementSelection.view(1060L).preview(),
                 "a late echo keeps the predicted model after its animation completes");
 
-        BlockPlacement echoed = new BlockPlacement(new PlacementPos(53, 32, 32), this.blockA.state());
+        BlockPlacement echoed = new BlockPlacement(new PlacementPos(52, 32, 32), this.blockA.state());
         Set<SectionPos> rebuild = PlacementSelection.tickCore(false, false, false, false,
                 EYE, EYE, DIR, echoed, false, REACH, 1070L);
         assertEquals(Set.of(this.blockA.center().sectionPos()), rebuild);
@@ -759,10 +777,10 @@ class PlacementSelectionTest {
         assertEquals(Set.of(), rebuild, "release starts the visual transition");
         assertEquals(2, this.sent.size(), "release sends only the final dragged pose");
         assertSame(echoed, this.sent.get(1).original());
-        assertEquals(new PlacementPos(58, 32, 32), this.sent.get(1).center());
+        assertEquals(new PlacementPos(56, 32, 32), this.sent.get(1).center());
 
-        Placement finalEcho = new BlockPlacement(new PlacementPos(58, 32, 32), this.blockA.state(),
-                new PlacementTransform(new PlacementRotation(0.0F, 0.0F, 1.0F), 1.0F));
+        Placement finalEcho = new BlockPlacement(new PlacementPos(56, 32, 32), this.blockA.state(),
+                new PlacementTransform(new PlacementRotation(0.0F, 0.0F, 7.5F), 1.0F));
         assertEquals(Set.of(), PlacementSelection.tickCore(false, false, false, false,
                 EYE, EYE, DIR, finalEcho, false, REACH, 1060L));
         rebuild = PlacementSelection.tickCore(false, false, false, false,
@@ -784,10 +802,10 @@ class PlacementSelectionTest {
         assertEquals(Set.of(), rebuild);
         assertEquals(1, this.sent.size());
         assertSame(this.blockA, this.sent.get(0).original());
-        assertEquals(new PlacementPos(2101, 32, 32), this.sent.get(0).center(),
+        assertEquals(new PlacementPos(2100, 32, 32), this.sent.get(0).center(),
                 "one request carries the final cross-section position");
 
-        BlockPlacement echoed = new BlockPlacement(new PlacementPos(2101, 32, 32), this.blockA.state());
+        BlockPlacement echoed = new BlockPlacement(new PlacementPos(2100, 32, 32), this.blockA.state());
         assertEquals(Set.of(), PlacementSelection.tickCore(false, false, false, false,
                 EYE, EYE, DIR, echoed, false, REACH, 1120L));
         rebuild = PlacementSelection.tickCore(false, false, false, false,
@@ -804,18 +822,36 @@ class PlacementSelectionTest {
         this.dragTick(0.9, 1030L);
         this.dragTick(1.1, 1070L);
         assertTrue(this.sent.isEmpty(), "time and additional quantized steps never send mid-drag");
-        assertEquals(new PlacementPos(70, 32, 32), PlacementSelection.view().preview().center(),
+        assertEquals(new PlacementPos(72, 32, 32), PlacementSelection.view().preview().center(),
                 "the latest quantized step remains staged locally");
 
         PlacementSelection.tickCore(false, false, false, false, eyeX(1.1), eyeX(1.1), DIR,
                 this.blockA, false, REACH, 1080L);
         assertEquals(1, this.sent.size(), "release sends one request regardless of drag duration");
         assertSame(this.blockA, this.sent.get(0).original());
-        assertEquals(new PlacementPos(70, 32, 32), this.sent.get(0).center());
+        assertEquals(new PlacementPos(72, 32, 32), this.sent.get(0).center());
 
         PlacementSelection.tickCore(false, false, false, false, eyeX(1.1), eyeX(1.1), DIR,
                 this.blockA, false, REACH, 1090L);
         assertEquals(1, this.sent.size(), "an idle tick cannot duplicate the release commit");
+    }
+
+    @Test
+    void sneakMoveDragCommitsFineGridAndWinsOverSprint() {
+        selectA();
+        startCenterDrag();
+        PlacementSelection.tickCore(true, true, true, false, eyeX(1.1), eyeX(1.1), DIR,
+                this.blockA, false, REACH, 1000L);
+        assertTrue(this.sent.isEmpty());
+        assertEquals(1.1, PlacementSelection.view().center().x, 1.0E-9,
+                "sneak and sprint do not change the continuous visual position");
+        assertEquals(new PlacementPos(70, 32, 32), PlacementSelection.view().preview().center());
+
+        PlacementSelection.tickCore(false, true, true, false, eyeX(1.1), eyeX(1.1), DIR,
+                this.blockA, false, REACH, 1010L);
+        assertEquals(1, this.sent.size());
+        assertEquals(new PlacementPos(70, 32, 32), this.sent.get(0).center(),
+                "release uses the current 1/64 sneak grid rather than the sprint grid");
     }
 
     @Test
@@ -826,17 +862,17 @@ class PlacementSelectionTest {
         this.fixedEyeDragTick(initial, 0.83, false, reach, 1000L);
         Vec3 lastLegal = PlacementSelection.view().center();
         assertEquals(0.83, lastLegal.x, 1.0E-9);
-        assertEquals(new PlacementPos(53, 32, 32), PlacementSelection.view().preview().center());
+        assertEquals(new PlacementPos(52, 32, 32), PlacementSelection.view().preview().center());
 
         this.fixedEyeDragTick(initial, 3.0, false, reach, 1010L);
         assertEquals(lastLegal, PlacementSelection.view().center(),
                 "an out-of-reach ray cannot replace the continuous or quantized pose");
-        assertEquals(new PlacementPos(53, 32, 32), PlacementSelection.view().preview().center());
+        assertEquals(new PlacementPos(52, 32, 32), PlacementSelection.view().preview().center());
 
         this.fixedEyeDragTick(initial, 0.9, false, reach, 1020L);
         assertEquals(0.9, PlacementSelection.view().center().x, 1.0E-9,
                 "returning in bounds resumes from the same drag anchor");
-        assertEquals(new PlacementPos(58, 32, 32), PlacementSelection.view().preview().center());
+        assertEquals(new PlacementPos(56, 32, 32), PlacementSelection.view().preview().center());
         assertTrue(this.sent.isEmpty(), "drag rejection and recovery never send mid-drag packets");
     }
 
@@ -845,7 +881,7 @@ class PlacementSelectionTest {
         selectA();
         Aim initial = startAxisXDrag();
         Vec3 free = new Vec3(0.52, 0.5, 0.5);
-        Vec3 quantized = new Vec3(33.0 / 64.0, 0.5, 0.5);
+        Vec3 quantized = new Vec3(0.5, 0.5, 0.5);
         double reach = (initial.eye().distanceTo(free) + initial.eye().distanceTo(quantized)) * 0.5;
 
         this.fixedEyeDragTick(initial, free.x, false, reach, 1000L);
@@ -860,7 +896,7 @@ class PlacementSelectionTest {
         selectA();
         Aim initial = startAxisXDrag();
         Vec3 free = new Vec3(0.51, 0.5, 0.5);
-        Vec3 quantized = new Vec3(33.0 / 64.0, 0.5, 0.5);
+        Vec3 quantized = new Vec3(0.5, 0.5, 0.5);
         double reach = (initial.eye().distanceTo(free) + initial.eye().distanceTo(quantized)) * 0.5;
 
         this.fixedEyeDragTick(initial, free.x, false, reach, 1000L);
@@ -880,13 +916,13 @@ class PlacementSelectionTest {
         assertFalse(PlacementSelection.view().dragging());
         assertEquals(1, this.sent.size(), "the final pose was already in flight");
         assertEquals(0.83, PlacementSelection.view(1010L).center().x, 1.0E-9);
-        assertEquals(0.8290625, PlacementSelection.view(1035L).center().x, 1.0E-9);
+        assertEquals(0.82125, PlacementSelection.view(1035L).center().x, 1.0E-9);
 
-        BlockPlacement echoed = new BlockPlacement(new PlacementPos(53, 32, 32), this.blockA.state());
+        BlockPlacement echoed = new BlockPlacement(new PlacementPos(52, 32, 32), this.blockA.state());
         assertEquals(Set.of(), PlacementSelection.tickCore(false, false, false, false,
                 EYE, EYE, DIR, echoed, false, REACH, 1020L));
         assertEquals(1, this.sent.size());
-        assertEquals(0.828125, PlacementSelection.view(1060L).center().x, 1.0E-9,
+        assertEquals(0.8125, PlacementSelection.view(1060L).center().x, 1.0E-9,
                 "the original release timestamp survives the same-value echo");
         assertNotNull(PlacementSelection.view(1060L).preview());
 
@@ -902,23 +938,23 @@ class PlacementSelectionTest {
         this.dragTick(0.83, 1000L);
         PlacementSelection.tickCore(false, false, false, false, eyeX(0.83), eyeX(0.83), DIR,
                 this.blockA, false, REACH, 1010L);
-        assertEquals(new Vec3(0.828125, 0.5, 0.5), PlacementSelection.view().center());
+        assertEquals(new Vec3(0.8125, 0.5, 0.5), PlacementSelection.view().center());
 
-        assertTrue(pressAttack(false, false, this.blockA, null, eyeX(0.828125), eyeX(0.828125), DIR));
+        assertTrue(pressAttack(false, false, this.blockA, null, eyeX(0.8125), eyeX(0.8125), DIR));
         assertEquals(PlacementGizmo.Handle.CENTER, PlacementSelection.view().highlight());
-        PlacementSelection.tickCore(true, false, false, false, eyeX(0.828125), eyeX(0.828125), DIR,
+        PlacementSelection.tickCore(true, false, false, false, eyeX(0.8125), eyeX(0.8125), DIR,
                 this.blockA, false, REACH, 1020L);
-        assertEquals(new Vec3(0.828125, 0.5, 0.5), PlacementSelection.view().center(),
+        assertEquals(new Vec3(0.8125, 0.5, 0.5), PlacementSelection.view().center(),
                 "a motionless second press must not roll the in-flight prediction back to the mirror");
         assertEquals(1, this.sent.size());
 
-        BlockPlacement echoed = new BlockPlacement(new PlacementPos(53, 32, 32), this.blockA.state());
-        PlacementSelection.tickCore(true, false, false, false, eyeX(0.828125), eyeX(0.828125), DIR,
+        BlockPlacement echoed = new BlockPlacement(new PlacementPos(52, 32, 32), this.blockA.state());
+        PlacementSelection.tickCore(true, false, false, false, eyeX(0.8125), eyeX(0.8125), DIR,
                 echoed, false, REACH, 1100L);
-        PlacementSelection.tickCore(false, false, false, false, eyeX(0.828125), eyeX(0.828125), DIR,
+        PlacementSelection.tickCore(false, false, false, false, eyeX(0.8125), eyeX(0.8125), DIR,
                 echoed, false, REACH, 1120L);
         assertEquals(1, this.sent.size(), "a motionless re-press has no inverse transform to commit");
-        assertEquals(new Vec3(0.828125, 0.5, 0.5), PlacementSelection.view().center());
+        assertEquals(new Vec3(0.8125, 0.5, 0.5), PlacementSelection.view().center());
     }
 
     @Test
@@ -939,8 +975,8 @@ class PlacementSelectionTest {
                 echoed, false, REACH, 1050L);
         assertEquals(2, this.sent.size(), "the one owed final pose flushes after the echo");
         assertSame(echoed, this.sent.get(1).original());
-        assertEquals(new PlacementPos(58, 32, 32), this.sent.get(1).center());
-        assertRotationEquals(new PlacementRotation(0.0F, 0.0F, 1.0F),
+        assertEquals(new PlacementPos(56, 32, 32), this.sent.get(1).center());
+        assertRotationEquals(new PlacementRotation(0.0F, 0.0F, 7.5F),
                 this.sent.get(1).transform().rotation());
     }
 
@@ -995,7 +1031,7 @@ class PlacementSelectionTest {
         this.ringTick(30, true, false, 1100L);
         assertEquals(20.0F, PlacementSelection.view().preview().transform().rotation().z(), 1.0E-3F,
                 "sneak does not select a different visual rotation");
-        assertTrue(this.sent.isEmpty(), "the quantized rotation did not change");
+        assertTrue(this.sent.isEmpty(), "changing gesture grids stays local");
 
         PlacementSelection.tickCore(false, false, false, false, ringEye(30), ringEye(30), DIR,
                 this.blockA, false, REACH, 1110L);
@@ -1003,8 +1039,8 @@ class PlacementSelectionTest {
         PlacementTransformPayload payload = this.sent.get(0);
         assertSame(this.blockA, payload.original());
         assertEquals(CENTER_A, payload.center());
-        assertEquals(20.0F, payload.transform().rotation().z(), 1.0E-3F,
-                "the 20 degree drag commits on the 1 degree grid");
+        assertEquals(22.5F, payload.transform().rotation().z(), 1.0E-3F,
+                "release re-grids the finer staged value to the current normal 7.5 degree grid");
         assertEquals(0.0F, payload.transform().rotation().x(), 1.0E-3F);
         assertEquals(0.0F, payload.transform().rotation().y(), 1.0E-3F);
     }
@@ -1030,19 +1066,21 @@ class PlacementSelectionTest {
         PlacementSelection.tickCore(false, false, false, false, ringEye(30), ringEye(30), DIR, this.blockA, false, REACH, 1010L);
         assertFalse(PlacementSelection.view().dragging());
         assertEquals(1, this.sent.size(), "the final pose was already in flight");
+        assertEquals(22.5F, this.sent.get(0).transform().rotation().z(), 1.0E-3F,
+                "the continuous 20 degree drag commits on the normal 7.5 degree grid");
         assertEquals(WORLD_A, PlacementSelection.view().center(),
                 "the prediction lives until the echo answers");
 
         BlockPlacement echoed = new BlockPlacement(CENTER_A, this.blockA.state(),
-                new PlacementTransform(new PlacementRotation(0.0F, 0.0F, 20.0F), 1.0F));
+                new PlacementTransform(new PlacementRotation(0.0F, 0.0F, 22.5F), 1.0F));
         PlacementSelection.tickCore(false, false, false, false, EYE, EYE, DIR, echoed, false, REACH, 1020L);
         assertSame(echoed, PlacementSelection.view().selected());
         assertEquals(1, this.sent.size());
         assertEquals(WORLD_A, PlacementSelection.view().center());
 
-        // The adopted rotation seeds the next drag: 20 + 20 commits 40, proving the echo's
-        // pose — not the stale identity — became the drag start. The 20° rotation widens the
-        // shape bounds, so the press sits on the echoed record's own (larger) ring band.
+        // The adopted 22.5° rotation seeds the next drag: another continuous 20° snaps 42.5°
+        // to 45°, proving the echo's pose — not the stale identity — became the drag start.
+        // The rotated shape has larger bounds, so the press uses its own ring band.
         double radius = PlacementGizmo.RING_RADIUS * PlacementSelection.view().scale();
         Vec3 ringPress = new Vec3(0.5 + radius * Math.cos(Math.toRadians(10)),
                 0.5 + radius * Math.sin(Math.toRadians(10)), -2);
@@ -1055,7 +1093,7 @@ class PlacementSelectionTest {
                 echoed, false, REACH, 1110L);
         assertEquals(2, this.sent.size());
         assertSame(echoed, this.sent.get(1).original());
-        assertEquals(40.0F, this.sent.get(1).transform().rotation().z(), 1.0E-3F);
+        assertEquals(45.0F, this.sent.get(1).transform().rotation().z(), 1.0E-3F);
     }
 
     @Test
@@ -1073,7 +1111,8 @@ class PlacementSelectionTest {
                 this.blockA, false, REACH, 1080L);
         assertEquals(1, this.sent.size(), "only the last quantized rotation is committed");
         assertSame(this.blockA, this.sent.get(0).original());
-        assertEquals(50.0F, this.sent.get(0).transform().rotation().z(), 1.0E-3F);
+        assertEquals(52.5F, this.sent.get(0).transform().rotation().z(), 1.0E-3F,
+                "the continuous 50 degree drag commits on the normal 7.5 degree grid");
     }
 
     @Test
@@ -1112,7 +1151,36 @@ class PlacementSelectionTest {
     }
 
     @Test
+    void sneakScaleDragCommitsFineGridAndWinsOverSprint() {
+        selectA();
+        startScaleDrag(this.blockA);
+        Vec3 eye = new Vec3(0.5, 0.5, 2);
+        PlacementSelection.tickCore(true, true, true, false, eye, eye, SCALE_DIR,
+                this.blockA, false, REACH, 1000L);
+        assertTrue(this.sent.isEmpty());
+        assertEquals(1.25F * (float) (Math.sqrt(3.0) * 0.5) * 0.6F,
+                PlacementSelection.view().scale(), 1.0E-6F,
+                "the gizmo consumes the continuous scale with sneak and sprint held");
+        assertEquals(0.6F, PlacementSelection.view().preview().transform().scale(), 1.0E-6F);
+
+        PlacementSelection.tickCore(false, true, true, false, eye, eye, SCALE_DIR,
+                this.blockA, false, REACH, 1010L);
+        assertEquals(1, this.sent.size());
+        assertEquals(0.6F, this.sent.get(0).transform().scale(), 1.0E-6F,
+                "release uses the current 0.05 sneak grid rather than the sprint grid");
+    }
+
+    @Test
     void hoverWheelMovesEveryAxisAndPlaneOneFixedWorldStep() {
+        assertWheelMoveSteps(false, false, 4);
+    }
+
+    @Test
+    void hoverWheelSneakMovesEveryAxisAndPlaneByOneFixedPointUnit() {
+        assertWheelMoveSteps(true, false, 1);
+    }
+
+    private void assertWheelMoveSteps(boolean sneakHeld, boolean sprintHeld, int stepUnits) {
         List<MoveCase> cases = List.of(
                 new MoveCase(PlacementGizmo.Handle.AXIS_X, 1, 0, 0),
                 new MoveCase(PlacementGizmo.Handle.AXIS_Y, 0, 1, 0),
@@ -1125,14 +1193,14 @@ class PlacementSelectionTest {
                 resetWheelCase();
                 selectA();
                 Aim aim = aim(test.handle());
-                assertTrue(wheel(aim, direction * 8.0, 1000L),
+                assertTrue(wheel(aim, direction * 8.0, sneakHeld, sprintHeld, 1000L),
                         "delta magnitude must not multiply the step");
                 assertEquals(1, this.sent.size());
                 PlacementTransformPayload payload = this.sent.get(0);
                 assertEquals(new PlacementPos(
-                                CENTER_A.x() + direction * test.x(),
-                                CENTER_A.y() + direction * test.y(),
-                                CENTER_A.z() + direction * test.z()),
+                                CENTER_A.x() + direction * test.x() * stepUnits,
+                                CENTER_A.y() + direction * test.y() * stepUnits,
+                                CENTER_A.z() + direction * test.z() * stepUnits),
                         payload.center());
                 assertEquals(PlacementTransform.IDENTITY, payload.transform());
                 assertFalse(PlacementSelection.view().dragging(), "a wheel step never starts a drag");
@@ -1144,7 +1212,7 @@ class PlacementSelectionTest {
     void hoverWheelRejectsAnOutOfReachMoveWithoutChangingOrQueueingThePose() {
         selectA();
         Aim aim = aim(PlacementGizmo.Handle.AXIS_X);
-        Vec3 rejected = WORLD_A.add(-1.0 / PlacementPos.UNITS_PER_BLOCK, 0.0, 0.0);
+        Vec3 rejected = WORLD_A.add(-4.0 / PlacementPos.UNITS_PER_BLOCK, 0.0, 0.0);
         double reach = (aim.eye().distanceTo(WORLD_A) + aim.eye().distanceTo(rejected)) * 0.5;
 
         assertTrue(wheel(aim, -1.0, false, reach, 1000L),
@@ -1154,7 +1222,7 @@ class PlacementSelectionTest {
 
         assertTrue(wheel(aim, 1.0, false, reach, 1010L));
         assertEquals(1, this.sent.size(), "the same range still admits an in-bound step");
-        assertEquals(new PlacementPos(33, 32, 32), this.sent.get(0).center());
+        assertEquals(new PlacementPos(36, 32, 32), this.sent.get(0).center());
     }
 
     @Test
@@ -1166,12 +1234,22 @@ class PlacementSelectionTest {
 
         Aim negativeAxis = aim(PlacementGizmo.Handle.AXIS_X, WORLD_A, -1.0);
         assertTrue(wheel(negativeAxis, 1.0, 1000L));
-        assertEquals(new PlacementPos(33, 32, 32), this.sent.get(0).center(),
+        assertEquals(new PlacementPos(36, 32, 32), this.sent.get(0).center(),
                 "the negative-side rod still steps toward fixed world +X");
     }
 
     @Test
-    void hoverWheelRotatesEveryRingByOneRightHandedWorldStep() {
+    void hoverWheelRotatesEveryRingByNormalWorldSteps() {
+        assertWheelRotationSteps(false, false, PlacementRotation.NORMAL_STEP_DEGREES);
+    }
+
+    @Test
+    void hoverWheelSneakRotatesByOneDegreeAndWinsOverSprint() {
+        assertWheelRotationSteps(true, false, PlacementRotation.STEP_DEGREES);
+        assertWheelRotationSteps(true, true, PlacementRotation.STEP_DEGREES);
+    }
+
+    private void assertWheelRotationSteps(boolean sneakHeld, boolean sprintHeld, float stepDegrees) {
         for (PlacementGizmo.Handle handle : List.of(
                 PlacementGizmo.Handle.RING_X,
                 PlacementGizmo.Handle.RING_Y,
@@ -1179,10 +1257,10 @@ class PlacementSelectionTest {
             for (int direction : new int[] {1, -1}) {
                 resetWheelCase();
                 selectA();
-                assertTrue(wheel(aim(handle), direction * 4.0, 1000L));
+                assertTrue(wheel(aim(handle), direction * 4.0, sneakHeld, sprintHeld, 1000L));
                 assertEquals(1, this.sent.size());
                 PlacementTransformPayload payload = this.sent.get(0);
-                float angle = direction > 0 ? 1.0F : 359.0F;
+                float angle = direction > 0 ? stepDegrees : 360.0F - stepDegrees;
                 assertRotationEquals(new PlacementRotation(
                                 handle == PlacementGizmo.Handle.RING_X ? angle : 0.0F,
                                 handle == PlacementGizmo.Handle.RING_Y ? angle : 0.0F,
@@ -1202,64 +1280,33 @@ class PlacementSelectionTest {
 
         assertTrue(wheel(aim(PlacementGizmo.Handle.RING_X), 1.0, 1000L));
         Quaternionf expected = new Quaternionf()
-                .rotationX((float) Math.toRadians(PlacementRotation.STEP_DEGREES))
+                .rotationX((float) Math.toRadians(PlacementRotation.NORMAL_STEP_DEGREES))
                 .mul(rotated.transform().toQuaternion());
         Quaternionf actual = this.sent.get(0).transform().rotation().toQuaternion();
         assertEquals(1.0F, Math.abs(expected.dot(actual)), 1.0E-4F,
-                "the +1 degree delta is left-multiplied about world X");
+                "the +7.5 degree delta is left-multiplied about world X");
+    }
+
+    @Test
+    void hoverWheelRotationAddsToOffGestureGridValuesWithoutRegriddingFirst() {
+        BlockPlacement rotated = new BlockPlacement(CENTER_A, this.blockA.state(),
+                new PlacementTransform(new PlacementRotation(0.0F, 0.0F, 1.0F), 1.0F));
+        assertTrue(pressAttack(true, false, rotated, null, EYE, EYE, DIR));
+
+        assertTrue(wheel(aim(PlacementGizmo.Handle.RING_Z), 1.0, 1000L));
+
+        assertRotationEquals(new PlacementRotation(0.0F, 0.0F, 8.5F),
+                this.sent.get(0).transform().rotation());
     }
 
     @Test
     void hoverWheelSprintMovesWholeBlocksOnEveryAxisAndPlane() {
-        List<MoveCase> cases = List.of(
-                new MoveCase(PlacementGizmo.Handle.AXIS_X, 1, 0, 0),
-                new MoveCase(PlacementGizmo.Handle.AXIS_Y, 0, 1, 0),
-                new MoveCase(PlacementGizmo.Handle.AXIS_Z, 0, 0, 1),
-                new MoveCase(PlacementGizmo.Handle.PLANE_XY, 0, 0, 1),
-                new MoveCase(PlacementGizmo.Handle.PLANE_YZ, 1, 0, 0),
-                new MoveCase(PlacementGizmo.Handle.PLANE_ZX, 0, 1, 0));
-        for (MoveCase test : cases) {
-            for (int direction : new int[] {1, -1}) {
-                resetWheelCase();
-                selectA();
-                assertTrue(wheel(aim(test.handle()), direction * 8.0, true, 1000L),
-                        "delta magnitude must not multiply the sprint step");
-                assertEquals(1, this.sent.size());
-                PlacementTransformPayload payload = this.sent.get(0);
-                assertEquals(new PlacementPos(
-                                CENTER_A.x() + direction * test.x() * PlacementPos.UNITS_PER_BLOCK,
-                                CENTER_A.y() + direction * test.y() * PlacementPos.UNITS_PER_BLOCK,
-                                CENTER_A.z() + direction * test.z() * PlacementPos.UNITS_PER_BLOCK),
-                        payload.center(),
-                        "sprint steps a whole block per notch");
-                assertEquals(PlacementTransform.IDENTITY, payload.transform());
-                assertFalse(PlacementSelection.view().dragging(), "a wheel step never starts a drag");
-            }
-        }
+        assertWheelMoveSteps(false, true, PlacementPos.UNITS_PER_BLOCK);
     }
 
     @Test
     void hoverWheelSprintRotatesEveryRingByQuarterTurns() {
-        for (PlacementGizmo.Handle handle : List.of(
-                PlacementGizmo.Handle.RING_X,
-                PlacementGizmo.Handle.RING_Y,
-                PlacementGizmo.Handle.RING_Z)) {
-            for (int direction : new int[] {1, -1}) {
-                resetWheelCase();
-                selectA();
-                assertTrue(wheel(aim(handle), direction * 4.0, true, 1000L));
-                assertEquals(1, this.sent.size());
-                PlacementTransformPayload payload = this.sent.get(0);
-                float angle = direction > 0 ? 90.0F : 270.0F;
-                assertRotationEquals(new PlacementRotation(
-                                handle == PlacementGizmo.Handle.RING_X ? angle : 0.0F,
-                                handle == PlacementGizmo.Handle.RING_Y ? angle : 0.0F,
-                                handle == PlacementGizmo.Handle.RING_Z ? angle : 0.0F),
-                        payload.transform().rotation());
-                assertEquals(CENTER_A, payload.center());
-                assertEquals(1.0F, payload.transform().scale(), 0.0F);
-            }
-        }
+        assertWheelRotationSteps(false, true, 90.0F);
     }
 
     @Test
@@ -1294,6 +1341,59 @@ class PlacementSelectionTest {
     }
 
     @Test
+    void hoverWheelSneakScalesByFiveHundredthsAndWinsOverSprint() {
+        for (boolean sprintHeld : new boolean[] {false, true}) {
+            for (int direction : new int[] {1, -1}) {
+                resetWheelCase();
+                float initial = direction > 0 ? 0.75F : 1.0F;
+                BlockPlacement record = new BlockPlacement(CENTER_A, this.blockA.state(),
+                        new PlacementTransform(PlacementRotation.IDENTITY, initial));
+                assertTrue(pressAttack(true, false, record, null, EYE, EYE, DIR));
+
+                assertTrue(wheel(aim(PlacementGizmo.Handle.SCALE_Z), direction * 3.0,
+                        true, sprintHeld, 1000L));
+
+                assertEquals(1, this.sent.size());
+                assertEquals(initial + direction * PlacementTransform.FINE_SCALE_STEP,
+                        this.sent.get(0).transform().scale(), 0.0F);
+            }
+        }
+    }
+
+    @Test
+    void hoverWheelNormalScaleAddsToOffGestureGridValuesWithoutRegriddingFirst() {
+        BlockPlacement record = new BlockPlacement(CENTER_A, this.blockA.state(),
+                new PlacementTransform(PlacementRotation.IDENTITY, 0.55F));
+        assertTrue(pressAttack(true, false, record, null, EYE, EYE, DIR));
+
+        assertTrue(wheel(aim(PlacementGizmo.Handle.SCALE_Z), 1.0, 1000L));
+
+        assertEquals(0.8F, this.sent.get(0).transform().scale(), 0.0F);
+    }
+
+    @Test
+    void hoverWheelConsumesItemScaleLimitsWithoutSending() {
+        ItemPlacement maximum = new ItemPlacement(CENTER_A, new ItemStack(Items.APPLE),
+                new PlacementTransform(PlacementRotation.IDENTITY, PlacementTransform.ITEM_MAX_SCALE));
+        assertTrue(pressAttack(true, false, maximum, null, EYE, EYE, DIR));
+        Aim scale = aim(PlacementGizmo.Handle.SCALE_Z);
+        assertTrue(wheel(scale, 1.0, 1000L));
+        assertTrue(this.sent.isEmpty());
+        assertTrue(wheel(scale, -1.0, 1010L));
+        assertEquals(1.75F, this.sent.get(0).transform().scale(), 0.0F);
+
+        resetWheelCase();
+        ItemPlacement minimum = new ItemPlacement(CENTER_A, new ItemStack(Items.APPLE),
+                new PlacementTransform(PlacementRotation.IDENTITY, PlacementTransform.ITEM_MIN_SCALE));
+        assertTrue(pressAttack(true, false, minimum, null, EYE, EYE, DIR));
+        scale = aim(PlacementGizmo.Handle.SCALE_Z);
+        assertTrue(wheel(scale, -1.0, true, false, 1000L));
+        assertTrue(this.sent.isEmpty());
+        assertTrue(wheel(scale, 1.0, true, false, 1010L));
+        assertEquals(0.55F, this.sent.get(0).transform().scale(), 0.0F);
+    }
+
+    @Test
     void hoverWheelConsumesScaleLimitsWithoutSendingTheUnchangedPose() {
         selectA();
         Aim scale = aim(PlacementGizmo.Handle.SCALE_Z);
@@ -1317,6 +1417,28 @@ class PlacementSelectionTest {
     }
 
     @Test
+    void wheelPhysicalModifiersFollowTheExactSneakAndSprintBindings() {
+        KeyMapping sneak = new KeyMapping("test.placefree.cross_sneak",
+                InputConstants.Type.KEYSYM, InputConstants.KEY_LCONTROL, "test");
+        KeyMapping sprint = new KeyMapping("test.placefree.cross_sprint",
+                InputConstants.Type.KEYSYM, InputConstants.KEY_LSHIFT, "test");
+        assertFalse(PlacementSelection.unrecognizedModifierDown(
+                true, InputConstants.KEY_LCONTROL, sneak, sprint));
+        assertFalse(PlacementSelection.unrecognizedModifierDown(
+                true, InputConstants.KEY_LSHIFT, sneak, sprint));
+        assertTrue(PlacementSelection.unrecognizedModifierDown(
+                true, InputConstants.KEY_RSHIFT, sneak, sprint),
+                "a binding on left shift does not make a physical right shift an adjustment key");
+
+        KeyMapping unrelated = new KeyMapping("test.placefree.unrelated_modifier",
+                InputConstants.Type.KEYSYM, InputConstants.KEY_X, "test");
+        assertTrue(PlacementSelection.unrecognizedModifierDown(
+                true, InputConstants.KEY_LCONTROL, unrelated, unrelated));
+        assertFalse(PlacementSelection.unrecognizedModifierDown(
+                false, InputConstants.KEY_LCONTROL, unrelated, unrelated));
+    }
+
+    @Test
     void hoverWheelLeavesModifiersCenterMissGuiDragAndHiddenStateUntouched() {
         selectA();
         Aim axis = aim(PlacementGizmo.Handle.AXIS_X);
@@ -1324,9 +1446,9 @@ class PlacementSelectionTest {
         assertFalse(wheel(new Aim(new Vec3(5, 5, -2), DIR), 1.0, 1000L));
         assertFalse(wheel(axis, 0.0, 1000L), "horizontal-only scrolling falls through");
         assertFalse(PlacementSelection.scrollCore(
-                1.0, true, false, false, axis.eye(), axis.eye(), axis.dir(), REACH, 1000L));
+                1.0, false, false, true, false, axis.eye(), axis.eye(), axis.dir(), REACH, 1000L));
         assertFalse(PlacementSelection.scrollCore(
-                1.0, false, false, true, axis.eye(), axis.eye(), axis.dir(), REACH, 1000L));
+                1.0, false, false, false, true, axis.eye(), axis.eye(), axis.dir(), REACH, 1000L));
         assertTrue(this.sent.isEmpty());
 
         startCenterDrag();
@@ -1346,20 +1468,20 @@ class PlacementSelectionTest {
         selectA();
         assertTrue(wheel(aim(PlacementGizmo.Handle.AXIS_X), 1.0, 1000L));
         assertEquals(1, this.sent.size());
-        assertEquals(new PlacementPos(33, 32, 32), this.sent.get(0).center());
+        assertEquals(new PlacementPos(36, 32, 32), this.sent.get(0).center());
 
         Aim second = aim(PlacementGizmo.Handle.AXIS_X, PlacementSelection.view().center());
         assertTrue(wheel(second, 12.0, 1010L));
         assertEquals(1, this.sent.size(), "the in-flight original cannot be reused");
-        assertEquals(new Vec3(0.53125, 0.5, 0.5), PlacementSelection.view().center());
+        assertEquals(new Vec3(0.625, 0.5, 0.5), PlacementSelection.view().center());
 
-        BlockPlacement echoed = new BlockPlacement(new PlacementPos(33, 32, 32), this.blockA.state());
+        BlockPlacement echoed = new BlockPlacement(new PlacementPos(36, 32, 32), this.blockA.state());
         PlacementSelection.tickCore(
                 false, false, false, false, second.eye(), second.eye(), second.dir(),
                 echoed, false, REACH, 1020L);
         assertEquals(2, this.sent.size(), "the echo frees the owed second step");
         assertSame(echoed, this.sent.get(1).original());
-        assertEquals(new PlacementPos(34, 32, 32), this.sent.get(1).center());
+        assertEquals(new PlacementPos(40, 32, 32), this.sent.get(1).center());
         assertFalse(PlacementSelection.view().dragging());
     }
 
@@ -1368,12 +1490,12 @@ class PlacementSelectionTest {
         selectA();
         assertTrue(wheel(aim(PlacementGizmo.Handle.AXIS_X), 1.0, 1000L));
         assertEquals(WORLD_A, PlacementSelection.view(1000L).center());
-        assertEquals(0.5078125, PlacementSelection.view(1025L).center().x, 1.0E-9);
+        assertEquals(0.53125, PlacementSelection.view(1025L).center().x, 1.0E-9);
 
-        BlockPlacement echoed = new BlockPlacement(new PlacementPos(33, 32, 32), this.blockA.state());
+        BlockPlacement echoed = new BlockPlacement(new PlacementPos(36, 32, 32), this.blockA.state());
         assertEquals(Set.of(), PlacementSelection.tickCore(false, false, false, false,
                 EYE, EYE, DIR, echoed, false, REACH, 1025L));
-        assertEquals(0.515625, PlacementSelection.view(1050L).center().x, 1.0E-9,
+        assertEquals(0.5625, PlacementSelection.view(1050L).center().x, 1.0E-9,
                 "the echo confirms the target without restarting the clock");
         assertNotNull(PlacementSelection.view(1050L).preview());
 
@@ -1390,11 +1512,11 @@ class PlacementSelectionTest {
         assertTrue(wheel(aim(PlacementGizmo.Handle.AXIS_X), 1.0, 1000L));
         assertEquals(Set.of(), PlacementSelection.tickCore(false, false, false, false,
                 EYE, EYE, DIR, this.blockA, false, REACH, 1050L));
-        assertEquals(0.515625, PlacementSelection.view(1050L).center().x, 1.0E-9);
+        assertEquals(0.5625, PlacementSelection.view(1050L).center().x, 1.0E-9);
         assertNotNull(PlacementSelection.view(1100L).preview(),
                 "the stored bake stays suppressed while the request is unanswered");
 
-        BlockPlacement echoed = new BlockPlacement(new PlacementPos(33, 32, 32), this.blockA.state());
+        BlockPlacement echoed = new BlockPlacement(new PlacementPos(36, 32, 32), this.blockA.state());
         assertEquals(Set.of(this.blockA.center().sectionPos()), PlacementSelection.tickCore(
                 false, false, false, false, EYE, EYE, DIR, echoed, false, REACH, 1100L));
         assertNull(PlacementSelection.view(1100L).preview());
@@ -1407,21 +1529,21 @@ class PlacementSelectionTest {
         Aim second = aim(PlacementGizmo.Handle.AXIS_X, PlacementSelection.view(1025L).center());
         assertTrue(wheel(second, 1.0, 1025L));
         assertEquals(1, this.sent.size(), "the in-flight original cannot be reused");
-        assertEquals(32.5 / 64.0, PlacementSelection.view(1025L).center().x, 1.0E-9);
-        assertEquals(33.25 / 64.0, PlacementSelection.view(1050L).center().x, 1.0E-9);
-        assertEquals(34.0 / 64.0, PlacementSelection.view(1075L).center().x, 1.0E-9);
+        assertEquals(34.0 / 64.0, PlacementSelection.view(1025L).center().x, 1.0E-9);
+        assertEquals(37.0 / 64.0, PlacementSelection.view(1050L).center().x, 1.0E-9);
+        assertEquals(40.0 / 64.0, PlacementSelection.view(1075L).center().x, 1.0E-9);
 
-        BlockPlacement firstEcho = new BlockPlacement(new PlacementPos(33, 32, 32), this.blockA.state());
+        BlockPlacement firstEcho = new BlockPlacement(new PlacementPos(36, 32, 32), this.blockA.state());
         assertEquals(Set.of(), PlacementSelection.tickCore(false, false, false, false,
                 second.eye(), second.eye(), second.dir(), firstEcho, false, REACH, 1075L));
         assertEquals(2, this.sent.size());
-        assertEquals(new PlacementPos(34, 32, 32), this.sent.get(1).center());
+        assertEquals(new PlacementPos(40, 32, 32), this.sent.get(1).center());
 
-        BlockPlacement secondEcho = new BlockPlacement(new PlacementPos(34, 32, 32), this.blockA.state());
+        BlockPlacement secondEcho = new BlockPlacement(new PlacementPos(40, 32, 32), this.blockA.state());
         assertEquals(Set.of(this.blockA.center().sectionPos()), PlacementSelection.tickCore(
                 false, false, false, false, second.eye(), second.eye(), second.dir(),
                 secondEcho, false, REACH, 1100L));
-        assertEquals(34.0 / 64.0, PlacementSelection.view(1100L).center().x, 1.0E-9);
+        assertEquals(40.0 / 64.0, PlacementSelection.view(1100L).center().x, 1.0E-9);
         assertNull(PlacementSelection.view(1100L).preview());
     }
 

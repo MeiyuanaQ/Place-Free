@@ -11,9 +11,8 @@ import org.joml.Quaternionf;
  * Pure math for the GLOBAL selection gizmo: ray hit testing against the center sphere, the
  * three world-axis move handles, the three plane handles, the three rotation rings and the
  * three axis-tip scale handles, constrained drag solving (move, world-axis rotation, uniform
- * scale distance ratio), and the commit quantization (1/64-block center, 1°/90° rotation
- * grid, whole-block sprint center). No Minecraft runtime state; every direction handed in
- * must be unit length.
+ * scale distance ratio), and commit quantization on caller-supplied fixed-point and degree
+ * grids. No Minecraft runtime state; every direction handed in must be unit length.
  *
  * <p>Geometry, all proportional to the caller-supplied fixed world {@code scale}: axes are
  * capsules of radius {@link #AXIS_RADIUS} reaching from the negative {@link #AXIS_LENGTH} rod
@@ -270,20 +269,12 @@ public final class PlacementGizmo {
         return startCenter.add(point.subtract(anchor));
     }
 
-    /** Snaps each component to the 1/64-block grid ({@code Math.round(v*UNITS_PER_BLOCK)}). */
-    public static PlacementPos quantize(Vec3 center) {
+    /** Snaps each component to an explicit fixed-point grid, retaining Math.round half-up ties. */
+    public static PlacementPos quantize(Vec3 center, int stepUnits) {
         return new PlacementPos(
-                (int) Math.round(center.x * PlacementPos.UNITS_PER_BLOCK),
-                (int) Math.round(center.y * PlacementPos.UNITS_PER_BLOCK),
-                (int) Math.round(center.z * PlacementPos.UNITS_PER_BLOCK));
-    }
-
-    /** Snaps each component to whole blocks (the sprint move grid). */
-    public static PlacementPos quantizeBlocks(Vec3 center) {
-        return new PlacementPos(
-                (int) Math.round(center.x) * PlacementPos.UNITS_PER_BLOCK,
-                (int) Math.round(center.y) * PlacementPos.UNITS_PER_BLOCK,
-                (int) Math.round(center.z) * PlacementPos.UNITS_PER_BLOCK);
+                (int) (Math.round(center.x * PlacementPos.UNITS_PER_BLOCK / stepUnits) * stepUnits),
+                (int) (Math.round(center.y * PlacementPos.UNITS_PER_BLOCK / stepUnits) * stepUnits),
+                (int) (Math.round(center.z * PlacementPos.UNITS_PER_BLOCK / stepUnits) * stepUnits));
     }
 
     /**

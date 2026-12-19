@@ -1,5 +1,6 @@
 package com.youthxin.placefree.placement.client;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.youthxin.placefree.placement.BlockPlacement;
 import com.youthxin.placefree.placement.ItemPlacement;
 import com.youthxin.placefree.placement.Placement;
@@ -16,6 +17,7 @@ import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
 import javax.annotation.Nullable;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -39,16 +41,23 @@ import org.lwjgl.glfw.GLFW;
  * selection. The local revision bumps whenever the client mirror's stored record changes
  * identity, so the pose sync sees consistent answer/supersede semantics. Commits ride
  * {@link PlacementTransformPayload} with the wire original and
- * the quantized pose: 1/64 center (whole blocks while sprinting), 1° rotation grid (90° while
- * sprinting), 0.25 scale steps clamped to the form's range — the same grids the server
- * sanitizes to. Active drags render one shared continuous center/rotation/scale while commits
- * remain quantized; sneak no longer selects a different preview. Sprint follows the vanilla
- * sprint binding. Minecraft access lives in the tick/attack adapters; the package-private core
- * takes plain values so the state machine tests headlessly.
+ * the quantized pose: centers use normal 1/16, sneak 1/64 or sprint whole-block grids;
+ * rotations use normal 7.5°, sneak 1° or sprint 90° grids; scales use normal/sprint 0.25 or
+ * sneak 0.05 steps, all clamped to the form's range. Active drags render one shared continuous
+ * center/rotation/scale while only their staged commits are quantized. Sprint follows the
+ * vanilla sprint binding and sneak wins when both are held. Minecraft access lives in the
+ * tick/attack adapters; the package-private core takes plain values so the state machine tests
+ * headlessly.
  */
 public final class PlacementSelection {
-    /** Sprint rotation grid: a quarter turn per step (spec §1). */
-    private static final float SPRINT_ROTATION_STEP = 90.0F;
+    private record AdjustmentSteps(int moveUnits, float rotationDegrees, float scale) {}
+
+    private static final AdjustmentSteps NORMAL_STEPS = new AdjustmentSteps(
+            4, PlacementRotation.NORMAL_STEP_DEGREES, PlacementTransform.SCALE_STEP);
+    private static final AdjustmentSteps FINE_STEPS = new AdjustmentSteps(
+            1, PlacementRotation.STEP_DEGREES, PlacementTransform.FINE_SCALE_STEP);
+    private static final AdjustmentSteps SPRINT_STEPS = new AdjustmentSteps(
+            PlacementPos.UNITS_PER_BLOCK, 90.0F, PlacementTransform.SCALE_STEP);
     /** Search radius for a moved record: cross-chunk write-backs land in neighbouring chunks. */
     private static final double RESOLVE_RADIUS = 32.0;
 
@@ -175,15 +184,22 @@ public final class PlacementSelection {
         if (minecraft.level == null || minecraft.player == null || minecraft.screen != null) {
             return false;
         }
-        boolean modifierHeld = Screen.hasShiftDown()
-                || Screen.hasControlDown()
-                || Screen.hasAltDown()
-                || PlacementKeyMappings.FREE_PLACEMENT.isDown();
+        boolean sneakHeld = minecraft.options.keyShift.isDown();
+        boolean sprintHeld = minecraft.options.keySprint.isDown();
+        boolean modifierHeld = Screen.hasAltDown()
+                || PlacementKeyMappings.FREE_PLACEMENT.isDown()
+                || unrecognizedModifierDown(minecraft, GLFW.GLFW_KEY_LEFT_SHIFT)
+                || unrecognizedModifierDown(minecraft, GLFW.GLFW_KEY_RIGHT_SHIFT)
+                || unrecognizedModifierDown(minecraft,
+                        Minecraft.ON_OSX ? GLFW.GLFW_KEY_LEFT_SUPER : GLFW.GLFW_KEY_LEFT_CONTROL)
+                || unrecognizedModifierDown(minecraft,
+                        Minecraft.ON_OSX ? GLFW.GLFW_KEY_RIGHT_SUPER : GLFW.GLFW_KEY_RIGHT_CONTROL);
         boolean hadPrediction = predictionActive();
         boolean consumed = scrollCore(
                 scrollDeltaY,
+                sneakHeld,
+                sprintHeld,
                 modifierHeld,
-                minecraft.options.keySprint.isDown(),
                 false,
                 minecraft.gameRenderer.getMainCamera().getPosition(),
                 minecraft.player.getEyePosition(),
@@ -403,16 +419,34 @@ public final class PlacementSelection {
         return true;
     }
 
+    private static boolean unrecognizedModifierDown(Minecraft minecraft, int keyCode) {
+        return unrecognizedModifierDown(
+                InputConstants.isKeyDown(minecraft.getWindow().getWindow(), keyCode),
+                keyCode, minecraft.options.keyShift, minecraft.options.keySprint);
+    }
+
+    /** A physical Shift/Ctrl key is vanilla unless that exact key is bound to sneak or sprint. */
+    static boolean unrecognizedModifierDown(
+            boolean keyDown, int keyCode, KeyMapping sneak, KeyMapping sprint) {
+        return keyDown && !isAdjustmentBinding(sneak, keyCode) && !isAdjustmentBinding(sprint, keyCode);
+    }
+
+    private static boolean isAdjustmentBinding(KeyMapping mapping, int keyCode) {
+        InputConstants.Key bound = mapping.getKey();
+        return bound.getType() == InputConstants.Type.KEYSYM && bound.getValue() == keyCode;
+    }
+
     /**
-     * The wheel decision without Minecraft input state. Sprint selects the whole-block move
-     * and 90° rotation grids; scale keeps its 0.25 step. A consumed event always denotes a
+     * The wheel decision without Minecraft input state. Sneak selects fine steps and wins over
+     * sprint; unrecognized modifiers keep vanilla behavior. A consumed event always denotes a
      * supported handle; an unchanged clamped scale or rejected out-of-reach move still consumes
      * to protect the hotbar.
      */
     static boolean scrollCore(
             double scrollDeltaY,
-            boolean modifierHeld,
+            boolean sneakHeld,
             boolean sprintHeld,
+            boolean modifierHeld,
             boolean screenOpen,
             Vec3 cameraPos,
             Vec3 eye,
@@ -433,8 +467,16 @@ public final class PlacementSelection {
         if (handle == null || handle == PlacementGizmo.Handle.CENTER) {
             return false;
         }
-        wheelStep(handle, scrollDeltaY > 0.0 ? 1 : -1, sprintHeld, eye, reachRange, now);
+        wheelStep(handle, scrollDeltaY > 0.0 ? 1 : -1,
+                adjustmentSteps(sneakHeld, sprintHeld), eye, reachRange, now);
         return true;
+    }
+
+    private static AdjustmentSteps adjustmentSteps(boolean sneakHeld, boolean sprintHeld) {
+        if (sneakHeld) {
+            return FINE_STEPS;
+        }
+        return sprintHeld ? SPRINT_STEPS : NORMAL_STEPS;
     }
 
     /**
@@ -514,15 +556,16 @@ public final class PlacementSelection {
             return settlePrediction(now);
         }
         if (dragHandle != null) {
+            AdjustmentSteps steps = adjustmentSteps(sneakHeld, sprintHeld);
+            switch (dragHandle) {
+                case RING_X, RING_Y, RING_Z -> driveRotation(eye, dir, steps);
+                case SCALE_X, SCALE_Y, SCALE_Z -> driveScale(eye, dir, steps);
+                default -> driveMove(eye, dir, steps, reachRange);
+            }
             if (!attackHeld) {
                 finishDrag(now);
                 hoverHandle = null;
                 return settlePrediction(now);
-            }
-            switch (dragHandle) {
-                case RING_X, RING_Y, RING_Z -> driveRotation(eye, dir, sprintHeld);
-                case SCALE_X, SCALE_Y, SCALE_Z -> driveScale(eye, dir);
-                default -> driveMove(eye, dir, sprintHeld, reachRange);
             }
             hoverHandle = dragHandle;
         } else {
@@ -645,18 +688,19 @@ public final class PlacementSelection {
     }
 
     /**
-     * Apply one discrete wheel step to the predicted pose (1/64 or sprint whole-block move,
-     * 1° or sprint 90° rotation, 0.25 scale); the next tick flushes any owed step.
+     * Applies one discrete wheel step to the predicted pose. Movement and scale are relative
+     * increments; rotation retains GLOBAL world-axis left multiplication and only uses the
+     * authoritative storage grid after applying the gesture angle.
      */
     private static void wheelStep(
             PlacementGizmo.Handle handle,
             int direction,
-            boolean sprintHeld,
+            AdjustmentSteps steps,
             Vec3 eye,
             double reachRange,
             long now) {
         PlacementPos center = POSE.center();
-        int moveStep = sprintHeld ? PlacementPos.UNITS_PER_BLOCK : 1;
+        int moveStep = steps.moveUnits();
         switch (handle) {
             case AXIS_X, PLANE_YZ -> {
                 PlacementPos target = new PlacementPos(
@@ -683,8 +727,7 @@ public final class PlacementSelection {
                 POSE.center(target);
             }
             case RING_X, RING_Y, RING_Z -> {
-                float step = sprintHeld ? SPRINT_ROTATION_STEP : PlacementRotation.STEP_DEGREES;
-                float angle = (float) Math.toRadians(direction * step);
+                float angle = (float) Math.toRadians(direction * steps.rotationDegrees());
                 Quaternionf rotated = new Quaternionf()
                         .rotationAxis(
                                 angle,
@@ -693,9 +736,11 @@ public final class PlacementSelection {
                                 handle == PlacementGizmo.Handle.RING_Z ? 1.0F : 0.0F)
                         .mul(POSE.rotation());
                 PlacementRotation current = PlacementGizmo.quantizeRotation(
-                        PlacementRotation.fromQuaternion(POSE.rotation()), step);
+                        PlacementRotation.fromQuaternion(POSE.rotation()),
+                        PlacementRotation.STORAGE_STEP_DEGREES);
                 PlacementRotation quantized = PlacementGizmo.quantizeRotation(
-                        PlacementRotation.fromQuaternion(rotated), step);
+                        PlacementRotation.fromQuaternion(rotated),
+                        PlacementRotation.STORAGE_STEP_DEGREES);
                 if (quantized.equals(current)) {
                     return;
                 }
@@ -703,7 +748,7 @@ public final class PlacementSelection {
             }
             case SCALE_X, SCALE_Y, SCALE_Z -> {
                 float quantized = PlacementTransform.sanitizeScale(
-                        POSE.scale() + direction * PlacementTransform.SCALE_STEP, minScale(), maxScale());
+                        POSE.scale() + direction * steps.scale(), minScale(), maxScale());
                 if (quantized == POSE.scale()) {
                     return;
                 }
@@ -722,18 +767,16 @@ public final class PlacementSelection {
     }
 
     /**
-     * Move drag: solve the continuous center and stage its quantized pose for release. Both the
-     * continuous candidate and its commit grid cell must be in reach; rejection keeps the last
-     * legal visual and quantized pose so a later in-bound ray can resume normally.
+     * Move drag: solve the continuous center and stage its explicitly gridded pose for release.
+     * Both the continuous candidate and its commit grid cell must be in reach; rejection keeps
+     * the last legal visual and quantized pose so a later in-bound ray can resume normally.
      */
-    private static void driveMove(Vec3 eye, Vec3 dir, boolean sprintHeld, double reachRange) {
+    private static void driveMove(Vec3 eye, Vec3 dir, AdjustmentSteps steps, double reachRange) {
         Vec3 free = PlacementGizmo.dragCenter(dragHandle, eye, dir, dragStartCenter, dragAnchor);
         if (!PlacementTargeting.withinReach(eye, reachRange, free)) {
             return;
         }
-        PlacementPos quantized = sprintHeld
-                ? PlacementGizmo.quantizeBlocks(free)
-                : PlacementGizmo.quantize(free);
+        PlacementPos quantized = PlacementGizmo.quantize(free, steps.moveUnits());
         if (!PlacementTargeting.withinReach(eye, reachRange, quantized)) {
             return;
         }
@@ -745,38 +788,35 @@ public final class PlacementSelection {
     }
 
     /**
-     * Ring drag: solve the free world-axis rotation and stage its 1° (sprint: 90°) Euler grid
-     * pose for release. Both sides of the change test quantize with the current step, so float
-     * round-trip drift through the quaternion never reads as a step and a mid-drag sprint toggle
-     * re-grids cleanly.
+     * Ring drag: solve the free world-axis rotation and stage its current gesture grid. The
+     * gesture-grid comparison suppresses angle changes within one cell; the storage-grid
+     * comparison distinguishes quaternion round-trip drift from a real finer-grid staged value,
+     * so switching to a coarser mode still re-grids on release.
      */
-    private static void driveRotation(Vec3 eye, Vec3 dir, boolean sprintHeld) {
+    private static void driveRotation(Vec3 eye, Vec3 dir, AdjustmentSteps steps) {
         Quaternionf free = PlacementGizmo.dragRotation(
                 dragHandle, eye, dir, dragStartCenter, dragStartRotation, dragAnchorAngle);
         freeRotation = free;
-        float step = sprintHeld ? SPRINT_ROTATION_STEP : PlacementRotation.STEP_DEGREES;
+        float step = steps.rotationDegrees();
         PlacementRotation quantized = PlacementGizmo.quantizeRotation(
                 PlacementRotation.fromQuaternion(free), step);
-        PlacementRotation current = PlacementGizmo.quantizeRotation(
-                PlacementRotation.fromQuaternion(POSE.rotation()), step);
-        if (!quantized.equals(current)) {
+        PlacementRotation current = PlacementRotation.fromQuaternion(POSE.rotation());
+        if (!quantized.equals(PlacementGizmo.quantizeRotation(current, step))
+                || !quantized.equals(PlacementGizmo.quantizeRotation(
+                        current, PlacementRotation.STORAGE_STEP_DEGREES))) {
             POSE.rotation().set(quantized.toQuaternion());
             POSE.markStep();
         }
     }
 
-    /**
-     * Scale drag: the axis-distance ratio drives the uniform scale, preview clamped to the
-     * form's range, staged through the server's own sanitize (0.25 steps + range clamp).
-     * Sprint keeps the scale step — the spec's larger snap covers move and rotation only.
-     */
-    private static void driveScale(Vec3 eye, Vec3 dir) {
+    /** Scale drag: continuous axis-distance preview, explicit gesture grid for the staged pose. */
+    private static void driveScale(Vec3 eye, Vec3 dir, AdjustmentSteps steps) {
         double param = PlacementGizmo.axisParameter(dragHandle, eye, dir, dragStartCenter);
         float min = minScale();
         float max = maxScale();
         double free = PlacementGizmo.dragScale(dragStartScale, dragAnchorParam, param);
         freeScale = (float) Math.max(min, Math.min(max, free));
-        float quantized = PlacementTransform.sanitizeScale(freeScale, min, max);
+        float quantized = PlacementTransform.snapScale(freeScale, steps.scale(), min, max);
         if (quantized != POSE.scale()) {
             POSE.scale(quantized);
             POSE.markStep();

@@ -17,8 +17,8 @@ import org.junit.jupiter.api.Test;
  * Headless geometry of the GLOBAL gizmo: nearest-handle ray hits (center sphere, axis
  * capsules, plane boxes, rotation ring bands, axis-tip scale cubes), constrained drag
  * solving without start jumps (move, world-axis rotation, scale distance ratio),
- * parallel-ray stability and the commit grids (1/64 center, whole-block sprint center,
- * 1°/90° rotation including half-degree rounding and the full-turn wrap).
+ * parallel-ray stability and commit quantization on explicit fixed-point and degree grids,
+ * including half-step rounding and the full-turn wrap.
  */
 class PlacementGizmoTest {
     private static final Vec3 ORIGIN = Vec3.ZERO;
@@ -195,24 +195,27 @@ class PlacementGizmoTest {
     }
 
     @Test
-    void quantizeSnapsToTheSixtyFourthGrid() {
+    void quantizeSnapsToExplicitFixedPointSteps() {
         assertEquals(new PlacementPos(3, 5, -7),
-                PlacementGizmo.quantize(new Vec3(3.0 / 64, 5.0 / 64, -7.0 / 64)));
+                PlacementGizmo.quantize(new Vec3(3.0 / 64, 5.0 / 64, -7.0 / 64), 1));
         assertEquals(new PlacementPos(1, 0, 0),
-                PlacementGizmo.quantize(new Vec3(0.5 / 64, 0, 0)), "Math.round half-up boundary");
+                PlacementGizmo.quantize(new Vec3(0.5 / 64, 0, 0), 1), "Math.round half-up boundary");
         assertEquals(new PlacementPos(0, 0, 0),
-                PlacementGizmo.quantize(new Vec3(-0.5 / 64, 0, 0)), "Math.round rounds -0.5 to zero");
+                PlacementGizmo.quantize(new Vec3(-0.5 / 64, 0, 0), 1), "Math.round rounds -0.5 to zero");
         assertEquals(new PlacementPos(-1, 0, 0),
-                PlacementGizmo.quantize(new Vec3(-1.5 / 64, 0, 0)),
+                PlacementGizmo.quantize(new Vec3(-1.5 / 64, 0, 0), 1),
                 "Math.round rounds -1.5 toward zero, not away from it");
+        assertEquals(new PlacementPos(4, 8, -4),
+                PlacementGizmo.quantize(new Vec3(2.0 / 64, 6.0 / 64, -6.0 / 64), 4),
+                "the normal grid has four fixed-point units per cell");
     }
 
     @Test
-    void quantizeBlocksSnapsToWholeBlocks() {
+    void quantizeSnapsToWholeBlocks() {
         assertEquals(new PlacementPos(64, -64, 64),
-                PlacementGizmo.quantizeBlocks(new Vec3(0.51, -0.51, 1.49)));
+                PlacementGizmo.quantize(new Vec3(0.51, -0.51, 1.49), PlacementPos.UNITS_PER_BLOCK));
         assertEquals(new PlacementPos(0, 0, 0),
-                PlacementGizmo.quantizeBlocks(new Vec3(0.49, -0.49, 0.49)));
+                PlacementGizmo.quantize(new Vec3(0.49, -0.49, 0.49), PlacementPos.UNITS_PER_BLOCK));
     }
 
     @Test
@@ -293,9 +296,17 @@ class PlacementGizmoTest {
     }
 
     @Test
-    void quantizeRotationMirrorsTheServerGrid() {
+    void quantizeRotationSupportsGestureAndStorageGrids() {
         assertEquals(new PlacementRotation(8.0F, 352.0F, 353.0F),
                 PlacementGizmo.quantizeRotation(new PlacementRotation(7.6F, -8.0F, 352.6F), 1.0F));
+        assertEquals(new PlacementRotation(7.5F, 352.5F, 352.5F),
+                PlacementGizmo.quantizeRotation(
+                        new PlacementRotation(7.6F, -8.0F, 352.6F),
+                        PlacementRotation.NORMAL_STEP_DEGREES));
+        assertEquals(new PlacementRotation(7.5F, 352.0F, 352.5F),
+                PlacementGizmo.quantizeRotation(
+                        new PlacementRotation(7.6F, -8.0F, 352.6F),
+                        PlacementRotation.STORAGE_STEP_DEGREES));
         assertEquals(new PlacementRotation(1.0F, 0.0F, 0.0F),
                 PlacementGizmo.quantizeRotation(new PlacementRotation(0.5F, -0.5F, 359.5F), 1.0F),
                 "half degrees round up; the negative half and the full turn wrap to zero");

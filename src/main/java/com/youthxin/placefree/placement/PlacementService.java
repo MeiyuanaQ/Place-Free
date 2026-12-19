@@ -250,7 +250,7 @@ public final class PlacementService {
                 && state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty()) {
             return Optional.empty();
         }
-        // The scale is client-supplied: snap to the 0.25 grid and clamp to the block range,
+        // The scale is client-supplied: snap to the 0.05 storage grid and clamp to the block range,
         // applied to the server-computed surface (issues 11/12).
         PlacementTransform sanitized = new PlacementTransform(
                 rotation, PlacementTransform.sanitizeBlockScale(transform.scale()));
@@ -288,9 +288,8 @@ public final class PlacementService {
     }
 
     /**
-     * Trust-boundary sanitize for the client-supplied rotation (issue 11): non-finite angles
-     * become zero; finite angles normalize to [0, 360) and snap to the nearest 15-degree step,
-     * so a forged request can never smuggle an off-grid orientation into storage.
+     * Trust-boundary sanitize for the client-supplied rotation: non-finite angles become zero;
+     * finite angles normalize to [0, 360) and snap to the common half-degree storage grid.
      */
     private static PlacementRotation sanitizeRotation(PlacementRotation rotation) {
         return new PlacementRotation(
@@ -305,8 +304,10 @@ public final class PlacementService {
         if (normalized < 0.0) {
             normalized += 360.0;
         }
-        long steps = Math.round(normalized / PlacementRotation.STEP_DEGREES);
-        return steps >= 360 / PlacementRotation.STEP_DEGREES ? 0.0F : steps * PlacementRotation.STEP_DEGREES;
+        long steps = Math.round(normalized / PlacementRotation.STORAGE_STEP_DEGREES);
+        return steps >= 360 / PlacementRotation.STORAGE_STEP_DEGREES
+                ? 0.0F
+                : steps * PlacementRotation.STORAGE_STEP_DEGREES;
     }
 
     /**
@@ -623,8 +624,8 @@ public final class PlacementService {
 
     /**
      * The validated transform record for one selection request, or empty when rejected: a
-     * non-finite rotation angle or scale. Finite rotations snap to the 1-degree placement grid
-     * and finite scales snap to the 0.25 grid clamped to the form's range — a manipulated
+     * non-finite rotation angle or scale. Finite rotations snap to the common half-degree storage
+     * grid and finite scales snap to the 0.05 grid clamped to the form's range — a manipulated
      * selection rests on the placement grids. The requested center is already 1/64 fixed-point
      * and is kept verbatim after {@link #withinTransformReach} accepts both centers. Content is
      * rebuilt from the stored record; the wire carries identity and requested pose only.

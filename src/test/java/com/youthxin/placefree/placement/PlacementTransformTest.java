@@ -8,9 +8,9 @@ import net.minecraft.network.RegistryFriendlyByteBuf;
 import org.junit.jupiter.api.Test;
 
 /**
- * Issue 12 scale trust boundary: sanitizeBlockScale snaps to the 0.25 grid and clamps to the
+ * Issue 12 scale trust boundary: sanitizeBlockScale snaps to the 0.05 storage grid and clamps to the
  * spec Q5 block range [0.5, 1.0]; non-finite input falls back to 1. Every expectation is a
- * hand-computed literal (steps = round(scale / 0.25), snapped = steps * 0.25, then clamp),
+ * hand-computed literal (steps = round(scale / 0.05), snapped = steps * 0.05, then clamp),
  * never recomputed from the production math.
  */
 class PlacementTransformTest {
@@ -23,16 +23,18 @@ class PlacementTransformTest {
     }
 
     @Test
-    void offGridScalesSnapToTheNearestQuarter() {
-        // 0.4/0.25 = 1.6 -> 2 -> 0.5; 0.6/0.25 = 2.4 -> 2 -> 0.5; 0.9/0.25 = 3.6 -> 4 -> 1.0.
+    void offGridScalesSnapToTheNearestFiveHundredth() {
+        // 0.4/0.05 = 8 and 0.6/0.05 = 12; 0.9/0.05 = 18.
         assertEquals(0.5F, PlacementTransform.sanitizeBlockScale(0.4F));
-        assertEquals(0.5F, PlacementTransform.sanitizeBlockScale(0.6F));
-        assertEquals(1.0F, PlacementTransform.sanitizeBlockScale(0.9F));
-        // Exact half-step ties round half-up: 0.625/0.25 = 2.5 -> 3 -> 0.75;
-        // 0.375/0.25 = 1.5 -> 2 -> 0.5; 0.875/0.25 = 3.5 -> 4 -> 1.0.
-        assertEquals(0.75F, PlacementTransform.sanitizeBlockScale(0.625F));
+        assertEquals(0.6F, PlacementTransform.sanitizeBlockScale(0.6F));
+        assertEquals(0.9F, PlacementTransform.sanitizeBlockScale(0.9F));
+        // Exact half-step ties round half-up: 0.625 -> 0.65, 0.375 -> 0.4 then clamp,
+        // and 0.875 -> 0.9.
+        assertEquals(0.65F, PlacementTransform.sanitizeBlockScale(0.625F));
         assertEquals(0.5F, PlacementTransform.sanitizeBlockScale(0.375F));
-        assertEquals(1.0F, PlacementTransform.sanitizeBlockScale(0.875F));
+        assertEquals(0.9F, PlacementTransform.sanitizeBlockScale(0.875F));
+        assertEquals(0.55F, PlacementTransform.sanitizeBlockScale(0.55F));
+        assertEquals(0.95F, PlacementTransform.sanitizeBlockScale(0.95F));
     }
 
     @Test

@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Test;
 /**
  * Headless trust boundary of the selection transform write-back
  * ({@link PlacementService#transformedRecord} and {@link PlacementService#withinTransformReach}): finite
- * rotations snap to the 1-degree grid and finite scales snap to the 0.25 grid clamped to the
+ * rotations snap to the half-degree grid and finite scales snap to the 0.05 grid clamped to the
  * form's range, the requested 1/64 center is kept verbatim after the reach gate, content is
  * rebuilt from the stored record, non-finite values are rejected, and the reach gate compares
  * both eye-to-center distances against the interaction range.
@@ -44,12 +44,17 @@ class PlacementServiceTransformTest {
     }
 
     @Test
-    void rotationSnapsToTheOneDegreeGrid() {
+    void rotationSnapsToTheHalfDegreeGrid() {
         Optional<Placement> rebuilt = transform(storedItem(), STORED_CENTER,
-                new PlacementTransform(new PlacementRotation(10.5F, 370.6F, -30.6F), 1.0F));
+                new PlacementTransform(new PlacementRotation(10.25F, 370.75F, -30.75F), 1.0F));
         assertTrue(rebuilt.isPresent(), "a finite transform is accepted");
-        assertEquals(new PlacementRotation(11.0F, 11.0F, 329.0F), rebuilt.get().transform().rotation(),
-                "finite angles normalize to [0,360), round half-up to 1 degree and keep off-15-degree values");
+        assertEquals(new PlacementRotation(10.5F, 11.0F, 329.5F), rebuilt.get().transform().rotation(),
+                "finite angles normalize to [0,360) and round half-up to 0.5 degree");
+        Optional<Placement> preserved = transform(storedItem(), STORED_CENTER,
+                new PlacementTransform(new PlacementRotation(7.5F, 22.5F, 1.0F), 1.0F));
+        assertEquals(new PlacementRotation(7.5F, 22.5F, 1.0F),
+                preserved.orElseThrow().transform().rotation(),
+                "normal and fine wheel rotations pass through unchanged");
         Optional<Placement> wrapped = transform(storedItem(), STORED_CENTER,
                 new PlacementTransform(new PlacementRotation(359.9F, 0.0F, 0.0F), 1.0F));
         assertEquals(PlacementRotation.IDENTITY, wrapped.orElseThrow().transform().rotation(),
@@ -57,14 +62,18 @@ class PlacementServiceTransformTest {
     }
 
     @Test
-    void scaleSnapsToTheQuarterGridAndClampsByForm() {
-        assertEquals(1.25F, transform(storedItem(), STORED_CENTER,
+    void scaleSnapsToTheFiveHundredthGridAndClampsByForm() {
+        assertEquals(1.35F, transform(storedItem(), STORED_CENTER,
                 new PlacementTransform(PlacementRotation.IDENTITY, 1.37F)).orElseThrow().transform().scale());
+        assertEquals(0.55F, transform(storedItem(), STORED_CENTER,
+                new PlacementTransform(PlacementRotation.IDENTITY, 0.55F)).orElseThrow().transform().scale());
+        assertEquals(0.95F, transform(storedBlock(), STORED_CENTER,
+                new PlacementTransform(PlacementRotation.IDENTITY, 0.95F)).orElseThrow().transform().scale());
         assertEquals(2.0F, transform(storedItem(), STORED_CENTER,
                 new PlacementTransform(PlacementRotation.IDENTITY, 3.0F)).orElseThrow().transform().scale());
         assertEquals(0.5F, transform(storedItem(), STORED_CENTER,
                 new PlacementTransform(PlacementRotation.IDENTITY, 0.1F)).orElseThrow().transform().scale());
-        assertEquals(0.75F, transform(storedBlock(), STORED_CENTER,
+        assertEquals(0.8F, transform(storedBlock(), STORED_CENTER,
                 new PlacementTransform(PlacementRotation.IDENTITY, 0.8F)).orElseThrow().transform().scale());
         assertEquals(1.0F, transform(storedBlock(), STORED_CENTER,
                 new PlacementTransform(PlacementRotation.IDENTITY, 3.0F)).orElseThrow().transform().scale());
