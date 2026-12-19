@@ -1,0 +1,18 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "com.youthxin.placefree.mixin.sodium",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "com.youthxin.placefree.mixin.sodium.SodiumCompatMixinPlugin",
+  "priority": 1500,
+  "mixins": [],
+  "client": [
+    "LevelSliceMixin",
+    "OcclusionCullerMixin",
+    "RenderSectionManagerMixin",
+    "ViewportAccessor"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

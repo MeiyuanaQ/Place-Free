@@ -1,0 +1,171 @@
+package com.youthxin.placefree.placement;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.youthxin.placefree.testsupport.NeoForgeTestBootstrap;
+import java.util.Optional;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.Vec3;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Headless trust boundary of the selection transform write-back
+ * ({@link PlacementService#transformedRecord} and {@link PlacementService#withinTransformReach}): finite
+ * rotations snap to the 1-degree grid and finite scales snap to the 0.25 grid clamped to the
+ * form's range, the requested 1/64 center is kept verbatim after the reach gate, content is
+ * rebuilt from the stored record, non-finite values are rejected, and the reach gate compares
+ * both eye-to-center distances against the interaction range.
+ */
+class PlacementServiceTransformTest {
+    private static final PlacementPos STORED_CENTER = new PlacementPos(192, 1028, -288);
+    private static final ItemGeometry GEOMETRY = new ItemGeometry(new Vec3(0.25, 0.25, 0.25), 1.0F / 16.0F);
+    private static final int UNIT = PlacementPos.UNITS_PER_BLOCK;
+
+    @BeforeAll
+    static void bootstrap() {
+        NeoForgeTestBootstrap.bootstrap();
+    }
+
+    private static ItemPlacement storedItem() {
+        return new ItemPlacement(STORED_CENTER, new ItemStack(Items.APPLE, 3), PlacementTransform.IDENTITY, GEOMETRY);
+    }
+
+    private static BlockPlacement storedBlock() {
+        return new BlockPlacement(STORED_CENTER, Blocks.STONE.defaultBlockState());
+    }
+
+    private static Optional<Placement> transform(Placement stored, PlacementPos center, PlacementTransform transform) {
+        return PlacementService.transformedRecord(stored, new PlacementTransformPayload(stored, center, transform));
+    }
+
+    @Test
+    void rotationSnapsToTheOneDegreeGrid() {
+        Optional<Placement> rebuilt = transform(storedItem(), STORED_CENTER,
+                new PlacementTransform(new PlacementRotation(10.5F, 370.6F, -30.6F), 1.0F));
+        assertTrue(rebuilt.isPresent(), "a finite transform is accepted");
+        assertEquals(new PlacementRotation(11.0F, 11.0F, 329.0F), rebuilt.get().transform().rotation(),
+                "finite angles normalize to [0,360), round half-up to 1 degree and keep off-15-degree values");
+        Optional<Placement> wrapped = transform(storedItem(), STORED_CENTER,
+                new PlacementTransform(new PlacementRotation(359.9F, 0.0F, 0.0F), 1.0F));
+        assertEquals(PlacementRotation.IDENTITY, wrapped.orElseThrow().transform().rotation(),
+                "an angle snapping up to 360 wraps back to zero");
+    }
+
+    @Test
+    void scaleSnapsToTheQuarterGridAndClampsByForm() {
+        assertEquals(1.25F, transform(storedItem(), STORED_CENTER,
+                new PlacementTransform(PlacementRotation.IDENTITY, 1.37F)).orElseThrow().transform().scale());
+        assertEquals(2.0F, transform(storedItem(), STORED_CENTER,
+                new PlacementTransform(PlacementRotation.IDENTITY, 3.0F)).orElseThrow().transform().scale());
+        assertEquals(0.5F, transform(storedItem(), STORED_CENTER,
+                new PlacementTransform(PlacementRotation.IDENTITY, 0.1F)).orElseThrow().transform().scale());
+        assertEquals(0.75F, transform(storedBlock(), STORED_CENTER,
+                new PlacementTransform(PlacementRotation.IDENTITY, 0.8F)).orElseThrow().transform().scale());
+        assertEquals(1.0F, transform(storedBlock(), STORED_CENTER,
+                new PlacementTransform(PlacementRotation.IDENTITY, 3.0F)).orElseThrow().transform().scale());
+        assertEquals(0.5F, transform(storedBlock(), STORED_CENTER,
+                new PlacementTransform(PlacementRotation.IDENTITY, 0.1F)).orElseThrow().transform().scale());
+    }
+
+    @Test
+    void targetCenterIsKeptVerbatimBeforeTheReachGate() {
+        PlacementPos diagonal = new PlacementPos(
+                STORED_CENTER.x() + UNIT, STORED_CENTER.y() + UNIT, STORED_CENTER.z() - UNIT);
+        assertEquals(diagonal, transform(storedItem(), diagonal, PlacementTransform.IDENTITY).orElseThrow().center(),
+                "a one-cell diagonal move is kept exactly");
+        // The pure record sanitizer never clamps or wraps position; transform rejects reach first.
+        PlacementPos farX = new PlacementPos(STORED_CENTER.x() + 3 * UNIT, STORED_CENTER.y(), STORED_CENTER.z());
+        assertEquals(farX, transform(storedItem(), farX, PlacementTransform.IDENTITY).orElseThrow().center(),
+                "+3 blocks is kept verbatim by sanitization");
+        PlacementPos farMixed = new PlacementPos(
+                STORED_CENTER.x() - 40 * UNIT, STORED_CENTER.y() + 7 * UNIT, STORED_CENTER.z() - 9 * UNIT);
+        assertEquals(farMixed, transform(storedBlock(), farMixed, PlacementTransform.IDENTITY).orElseThrow().center(),
+                "a far mixed-axis target is kept verbatim for blocks too");
+    }
+
+    @Test
+    void contentIsRebuiltFromTheStoredRecordNeverTheWire() {
+        ItemPlacement stored = storedItem();
+        ItemPlacement forged = new ItemPlacement(
+                STORED_CENTER, new ItemStack(Items.DIAMOND, 64), PlacementTransform.IDENTITY);
+        Optional<Placement> rebuilt = PlacementService.transformedRecord(
+                stored, new PlacementTransformPayload(forged, STORED_CENTER, PlacementTransform.IDENTITY));
+        assertTrue(rebuilt.isPresent());
+        ItemPlacement record = (ItemPlacement) rebuilt.get();
+        assertEquals(3, record.count(), "the stored count survives, never the wire's");
+        assertTrue(ItemStack.isSameItemSameComponents(stored.stack(), record.stack()));
+        assertEquals(GEOMETRY, record.geometry(), "the stored geometry snapshot is reused");
+        BlockPlacement block = storedBlock();
+        Optional<Placement> rebuiltBlock = transform(block, STORED_CENTER,
+                new PlacementTransform(new PlacementRotation(0.0F, 90.0F, 0.0F), 0.75F));
+        assertEquals(block.state(), ((BlockPlacement) rebuiltBlock.orElseThrow()).state(),
+                "the stored block state is reused");
+    }
+
+    @Test
+    void nonFiniteRotationIsRejected() {
+        for (PlacementRotation bad : new PlacementRotation[] {
+                new PlacementRotation(Float.NaN, 0.0F, 0.0F),
+                new PlacementRotation(0.0F, Float.POSITIVE_INFINITY, 0.0F),
+                new PlacementRotation(0.0F, 0.0F, Float.NEGATIVE_INFINITY)}) {
+            assertTrue(transform(storedItem(), STORED_CENTER, new PlacementTransform(bad, 1.0F)).isEmpty());
+        }
+    }
+
+    @Test
+    void nonFiniteScaleIsRejected() {
+        for (float scale : new float[] {Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY}) {
+            assertTrue(transform(storedItem(), STORED_CENTER,
+                    new PlacementTransform(PlacementRotation.IDENTITY, scale)).isEmpty());
+        }
+    }
+
+    private static boolean transformReach(Vec3 eye, double range, PlacementPos target) {
+        ItemPlacement stored = storedItem();
+        return PlacementService.withinTransformReach(
+                eye, range, new PlacementTransformPayload(stored, target, PlacementTransform.IDENTITY));
+    }
+
+    @Test
+    void reachGateIsStrictEyeToCenterDistanceInsideTheRange() {
+        Vec3 center = new Vec3(STORED_CENTER.blockX(), STORED_CENTER.blockY(), STORED_CENTER.blockZ());
+        double range = 4.5;
+        assertTrue(PlacementTargeting.withinReach(center, range, STORED_CENTER), "the eye on the center is in reach");
+        assertTrue(PlacementTargeting.withinReach(center.add(range - 0.01, 0.0, 0.0), range, STORED_CENTER),
+                "just inside the range is in reach");
+        assertFalse(PlacementTargeting.withinReach(center.add(range, 0.0, 0.0), range, STORED_CENTER),
+                "exactly at the range is out of reach, mirroring vanilla's strict comparison");
+        assertFalse(PlacementTargeting.withinReach(center.add(0.0, range + 0.01, 0.0), range, STORED_CENTER),
+                "beyond the range on any axis is out of reach");
+        // Euclidean sphere, not a per-axis box: the diagonal shares the range budget.
+        double inside = (range - 0.01) / Math.sqrt(3.0);
+        assertTrue(PlacementTargeting.withinReach(center.add(inside, inside, inside), range, STORED_CENTER));
+        double outside = (range + 0.01) / Math.sqrt(3.0);
+        assertFalse(PlacementTargeting.withinReach(center.add(outside, outside, outside), range, STORED_CENTER));
+    }
+
+    @Test
+    void transformReachGateChecksBothOriginalAndTargetCenters() {
+        Vec3 eye = new Vec3(STORED_CENTER.blockX(), STORED_CENTER.blockY(), STORED_CENTER.blockZ());
+        double range = 4.5;
+        assertTrue(transformReach(eye, range, STORED_CENTER));
+        assertTrue(transformReach(eye, range,
+                new PlacementPos(STORED_CENTER.x() + (int) ((range - 0.01) * UNIT),
+                        STORED_CENTER.y(), STORED_CENTER.z())));
+        assertFalse(transformReach(eye, range,
+                new PlacementPos(STORED_CENTER.x() + (int) (range * UNIT), STORED_CENTER.y(), STORED_CENTER.z())),
+                "an in-reach original cannot move its target onto or beyond the boundary");
+
+        Vec3 originalOutOfReachEye = eye.add(range, 0.0, 0.0);
+        PlacementPos targetAtEye = new PlacementPos(
+                STORED_CENTER.x() + (int) (range * UNIT), STORED_CENTER.y(), STORED_CENTER.z());
+        assertTrue(PlacementTargeting.withinReach(originalOutOfReachEye, range, targetAtEye));
+        assertFalse(transformReach(originalOutOfReachEye, range, targetAtEye),
+                "an in-reach target cannot bypass an out-of-reach original");
+    }
+}

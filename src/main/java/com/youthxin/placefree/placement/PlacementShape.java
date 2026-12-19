@@ -1,0 +1,506 @@
+package com.youthxin.placefree.placement;
+
+import javax.annotation.Nullable;
+
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BedPart;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.ArrayVoxelShape;
+import net.minecraft.world.phys.shapes.BitSetDiscreteVoxelShape;
+import net.minecraft.world.phys.shapes.DiscreteVoxelShape;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import org.joml.Quaternionf;
+
+/**
+ * The geometry of one placement (ADR-0003): an oriented box in world space, plus the 1/16
+ * voxelization the vanilla collision iteration consumes. All transform math lives here.
+ *
+ * <p>The box is a {@link LocalBox}: per-axis half extents plus a local center offset around
+ * the placement's anchor center. The transform scales both, then rotates them; every formula
+ * below consumes that oriented box. {@link LocalBox#of(BlockState)} derives the box from the
+ * placement state's collision shape (issue 37), falling back to the visual shape for the
+ * noCollission switch components (issue 38); the unit cube ({@link LocalBox#UNIT_CUBE}) is the
+ * full-block case.
+ *
+ * <ul>
+ *   <li>{@link #clip}, {@link #placeAgainst}, {@link #intersects} and the outline are the
+ *       <b>exact OBB</b>: a rotated face is struck at its real plane and placed against flush.
+ *   <li>{@link #collisionShape} is the <b>voxelized OBB</b>: the same box sampled on the world
+ *       1/16 lattice, so physics stays compatible with vanilla's axis-aligned collision code.
+ *       The two differ by at most 1/16 of a block.
+ * </ul>
+ *
+ * <p>The anchor center is quantized to 1/64 while the collision voxels stay 1/16 wide, so the
+ * voxel pattern around the anchor depends only on the transform and the local box: templates
+ * are cached per (transform, local box) and merely translated to the placement's 1/64 anchor.
+ */
+public final class PlacementShape {
+    /** Spec Q5 upper bound (item placements); sizes the region queries must search. */
+    public static final float MAX_SCALE = 2.0F;
+    /** Collision sampling density, independent of the 1/64 position lattice (spec §3.2). */
+    private static final int VOXELS_PER_BLOCK = 16;
+    /**
+     * A sampled voxel cell reaches half a cell past its center, so the collision contribution can
+     * protrude this far beyond the exact OBB on every axis. Region queries widen by it.
+     */
+    public static final double VOXEL_PROTRUSION = 0.5 / VOXELS_PER_BLOCK;
+    /** Bounding radius of the largest placement's collision contribution, protrusion included. */
+    public static final double MAX_BOUND_RADIUS = 0.5 * MAX_SCALE * Math.sqrt(3.0) + VOXEL_PROTRUSION;
+
+    private static final double EPSILON = 1.0E-7;
+    private static final int MAX_CACHED_TEMPLATES = 64;
+    private static final Map<TemplateKey, VoxelShape> VOXEL_TEMPLATES = Collections.synchronizedMap(
+            new LinkedHashMap<>(16, 0.75F, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<TemplateKey, VoxelShape> eldest) {
+                    return this.size() > MAX_CACHED_TEMPLATES;
+                }
+            });
+
+    /** A ray strike on a placement face: the surface point and its outward unit world normal. */
+    public record Hit(Vec3 location, Vec3 normal) {
+    }
+
+    /** Second part derived from a two-part block: the part state plus its whole-block offset from the anchor cell. */
+    public record SecondPart(BlockState state, Vec3 offset) {
+    }
+
+    /**
+     * The derived second part of a two-part block state, or null for every single-part state.
+     * A LOWER door derives its UPPER half one block up, keeping FACING/OPEN/HINGE so an OPEN
+     * toggle flows into the derived half; a FOOT bed derives its HEAD one block along FACING.
+     * Door UPPER and bed HEAD themselves derive nothing: the anchor is always the lower/foot cell.
+     */
+    @Nullable
+    public static SecondPart secondPart(BlockState state) {
+        if (state.getBlock() instanceof DoorBlock && state.getValue(DoorBlock.HALF) == DoubleBlockHalf.LOWER) {
+            return new SecondPart(state.setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER), new Vec3(0.0, 1.0, 0.0));
+        }
+        if (state.getBlock() instanceof BedBlock && state.getValue(BedBlock.PART) == BedPart.FOOT) {
+            return new SecondPart(
+                    state.setValue(BedBlock.PART, BedPart.HEAD),
+                    Vec3.atLowerCornerOf(state.getValue(BedBlock.FACING).getNormal()));
+        }
+        return null;
+    }
+
+    /**
+     * The placement's box in local (unrotated, unscaled) coordinates around the anchor center:
+     * per-axis half extents plus the local center offset. The transform scales both, then
+     * rotates; the world box center is {@code anchor + R·(scale·offset)}.
+     */
+    public record LocalBox(Vec3 halfExtents, Vec3 offset) {
+        /** The full-block box: half extent 0.5 on every axis, centered on the anchor. */
+        public static final LocalBox UNIT_CUBE = new LocalBox(new Vec3(0.5, 0.5, 0.5), Vec3.ZERO);
+
+        /**
+         * The state-driven local box (issue 37, ADR-0003 coarse phase): the bounding box of the
+         * block state's own collision shape, re-centered on the anchor cell center. The shape is
+         * queried state-only ({@link EmptyBlockGetter}), so neighbor-dependent shapes (fence
+         * connections) keep their standalone form. A full block yields the unit cube; a bottom
+         * slab half extents (0.5, 0.25, 0.5) with offset (0, -0.25, 0), a top slab the mirrored
+         * offset.
+         *
+         * <p>Issue 38: vanilla switch-class components (button/lever, spec Q14/Q22) are
+         * noCollission, so their collision shape is empty; their visual shape supplies the box
+         * instead and the placement still collides (spec Q1). The placement gate decides which
+         * empty-collision states may reach this fallback.
+         *
+         * <p>Two-part blocks (LOWER door, FOOT bed) union the derived second part's shape,
+         * translated by its whole-block offset, into the same bounding box; the anchor stays
+         * the lower/foot cell center. Single-part states keep the exact path above.
+         */
+        public static LocalBox of(BlockState state) {
+            AABB bounds = boundsOf(state);
+            SecondPart second = secondPart(state);
+            if (second != null) {
+                bounds = bounds.minmax(boundsOf(second.state()).move(second.offset()));
+            }
+            return new LocalBox(
+                    new Vec3(bounds.getXsize() / 2.0, bounds.getYsize() / 2.0, bounds.getZsize() / 2.0),
+                    bounds.getCenter().subtract(0.5, 0.5, 0.5));
+        }
+
+        /** The state's collision bounds, falling back to the visual bounds when collision is empty. */
+        private static AABB boundsOf(BlockState state) {
+            VoxelShape shape = state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+            if (shape.isEmpty()) {
+                shape = state.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+            }
+            if (shape.isEmpty()) {
+                // Missing-mod blocks read as air. Keep any such record from crashing geometry
+                // consumers, without inventing an invisible solid box around its anchor.
+                return new AABB(0.5, 0.5, 0.5, 0.5, 0.5, 0.5);
+            }
+            return shape.bounds();
+        }
+
+        /**
+         * Displacement of this box's face plane from the anchor center along the axis, in 1/64
+         * units: step +1 gives the max plane, -1 the min plane. Culling and light sampling
+         * share it so both agree on the box's real extents.
+         */
+        public int facePlaneOffset(Direction.Axis axis, int step) {
+            double offset = axis.choose(this.offset.x, this.offset.y, this.offset.z);
+            double halfExtent = axis.choose(this.halfExtents.x, this.halfExtents.y, this.halfExtents.z);
+            return (int) Math.round((offset + step * halfExtent) * PlacementPos.UNITS_PER_BLOCK);
+        }
+    }
+
+    /** Voxel templates depend on the transform and the local box, never on the position. */
+    private record TemplateKey(PlacementTransform transform, LocalBox box) {
+    }
+
+    /** The placement's anchor (cell) center; the oriented box center is {@link #boxCenter()}. */
+    private final Vec3 center;
+    private final Vec3 axisX;
+    private final Vec3 axisY;
+    private final Vec3 axisZ;
+    private final Vec3 halfExtents;
+    private final Vec3 offset;
+    private final PlacementTransform transform;
+    private final LocalBox localBox;
+
+    private PlacementShape(
+            Vec3 center,
+            Vec3[] axes,
+            Vec3 halfExtents,
+            Vec3 offset,
+            PlacementTransform transform,
+            LocalBox localBox) {
+        this.center = center;
+        this.axisX = axes[0];
+        this.axisY = axes[1];
+        this.axisZ = axes[2];
+        this.halfExtents = halfExtents;
+        this.offset = offset;
+        this.transform = transform;
+        this.localBox = localBox;
+    }
+
+    public static PlacementShape of(Placement placement) {
+        return of(placement.center(), placement.transform(), placement.localBox());
+    }
+
+    public static PlacementShape of(PlacementPos center, PlacementTransform transform, LocalBox box) {
+        double scale = transform.scale();
+        return new PlacementShape(
+                new Vec3(center.blockX(), center.blockY(), center.blockZ()),
+                axes(transform.rotation()),
+                box.halfExtents().scale(scale),
+                box.offset().scale(scale),
+                transform,
+                box);
+    }
+
+    /** Exact world-space bounding box of the oriented box. */
+    public AABB bounds() {
+        Vec3 extent = this.extent();
+        Vec3 boxCenter = this.boxCenter();
+        return new AABB(boxCenter.subtract(extent), boxCenter.add(extent));
+    }
+
+    public boolean contains(Vec3 point) {
+        Vec3 local = this.toLocal(point.subtract(this.center));
+        return Math.abs(local.x - this.offset.x) <= this.halfExtents.x + EPSILON
+                && Math.abs(local.y - this.offset.y) <= this.halfExtents.y + EPSILON
+                && Math.abs(local.z - this.offset.z) <= this.halfExtents.z + EPSILON;
+    }
+
+    /**
+     * First surface strike along the segment, or empty when it misses. A ray that starts inside
+     * the box has no entry face, so the exit face and its outward normal are returned instead:
+     * placing against it puts the new block outside, never back into the one the eye is in.
+     */
+    public Optional<Hit> clip(Vec3 from, Vec3 to) {
+        Vec3 delta = to.subtract(from);
+        Vec3 origin = this.toLocal(from.subtract(this.center));
+        Vec3 direction = this.toLocal(delta);
+        double[] o = {origin.x, origin.y, origin.z};
+        double[] d = {direction.x, direction.y, direction.z};
+        double[] lo = {
+            this.offset.x - this.halfExtents.x,
+            this.offset.y - this.halfExtents.y,
+            this.offset.z - this.halfExtents.z
+        };
+        double[] hi = {
+            this.offset.x + this.halfExtents.x,
+            this.offset.y + this.halfExtents.y,
+            this.offset.z + this.halfExtents.z
+        };
+        double entry = 0.0;
+        double exit = 1.0;
+        int entryAxis = -1;
+        double entrySign = 0.0;
+        int exitAxis = -1;
+        double exitSign = 0.0;
+        for (int axis = 0; axis < 3; axis++) {
+            if (Math.abs(d[axis]) < EPSILON) {
+                if (o[axis] < lo[axis] || o[axis] > hi[axis]) {
+                    return Optional.empty();
+                }
+                continue;
+            }
+            double inverse = 1.0 / d[axis];
+            double near = (lo[axis] - o[axis]) * inverse;
+            double far = (hi[axis] - o[axis]) * inverse;
+            double nearSign = -1.0;
+            double farSign = 1.0;
+            if (near > far) {
+                double swap = near;
+                near = far;
+                far = swap;
+                nearSign = 1.0;
+                farSign = -1.0;
+            }
+            if (near > entry) {
+                entry = near;
+                entryAxis = axis;
+                entrySign = nearSign;
+            }
+            if (far < exit) {
+                exit = far;
+                exitAxis = axis;
+                exitSign = farSign;
+            }
+            if (entry > exit) {
+                return Optional.empty();
+            }
+        }
+        boolean fromInside = entryAxis < 0;
+        int axis = fromInside ? exitAxis : entryAxis;
+        if (axis < 0) {
+            // The segment ends before reaching any face.
+            return Optional.empty();
+        }
+        double distance = fromInside ? exit : entry;
+        Vec3 normal = this.axis(axis).scale(fromInside ? exitSign : entrySign);
+        return Optional.of(new Hit(from.add(delta.scale(distance)), normal));
+    }
+
+    /**
+     * Exact overlap test against an axis-aligned region (the placement ray's segment box, an
+     * entity's collision box). Separating-axis theorem over the 3 world axes, the 3 box axes and
+     * their 9 cross products, so a rotated placement is never rejected by its bounding box alone.
+     */
+    public boolean intersects(AABB box) {
+        Vec3 otherCenter = box.getCenter();
+        Vec3 otherRadius = new Vec3(box.getXsize() / 2.0, box.getYsize() / 2.0, box.getZsize() / 2.0);
+        Vec3 delta = otherCenter.subtract(this.boxCenter());
+        Vec3 extent = this.extent();
+        if (Math.abs(delta.x) > extent.x + otherRadius.x + EPSILON
+                || Math.abs(delta.y) > extent.y + otherRadius.y + EPSILON
+                || Math.abs(delta.z) > extent.z + otherRadius.z + EPSILON) {
+            return false;
+        }
+        Vec3[] axes = {this.axisX, this.axisY, this.axisZ};
+        for (Vec3 axis : axes) {
+            if (separated(axis, delta, otherRadius)) {
+                return false;
+            }
+        }
+        Vec3[] worldAxes = {new Vec3(1.0, 0.0, 0.0), new Vec3(0.0, 1.0, 0.0), new Vec3(0.0, 0.0, 1.0)};
+        for (Vec3 axis : axes) {
+            for (Vec3 worldAxis : worldAxes) {
+                Vec3 cross = axis.cross(worldAxis);
+                if (cross.lengthSqr() > EPSILON && separated(cross, delta, otherRadius)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The placement's physics shape in world coordinates: the OBB sampled at the centers of
+     * 1/16 voxel cells around the anchor, then translated to the 1/64 anchor center. An
+     * unrotated box lands exactly on that lattice and stays exact; a rotated one is
+     * approximated by at most 1/16 of a block, never by its bounding box.
+     */
+    public VoxelShape collisionShape() {
+        VoxelShape template = VOXEL_TEMPLATES.computeIfAbsent(
+                new TemplateKey(this.transform, this.localBox), PlacementShape::voxelize);
+        return template.move(this.center.x, this.center.y, this.center.z);
+    }
+
+    /**
+     * Anchor center of a placement placed against a struck face, quantized to 1/64.
+     *
+     * <p>ADR-0003's one formula for every face, offset-aware (issue 36):
+     * {@code anchor = hit + n̂·(h_new(n̂) + depth − (R·o_new)·n̂)}, where {@code h_new} is the
+     * support of the scaled local box along the normal and {@code R·o_new} its rotated local
+     * center offset. The strike point already sits on the target's face plane, so the new
+     * box's near face lands exactly on it: {@code (boxCenter − hit)·n̂ = h_new(n̂)}. Only the
+     * offset's normal projection is subtracted, so the tangential aim of the anchor is
+     * preserved. For the unit cube (zero offset, half extents 0.5) this collapses to
+     * {@code hit + n̂·(0.5·scale + depth)}; for an axis-aligned unit box and an axis-aligned
+     * face that is exactly {@code hit + n̂·0.5}.
+     *
+     * <p>{@code depth} (issue 10) pushes (+) or pulls (−) the center along the face normal
+     * before quantization; the tangential aim is untouched, so in-plane position only ever
+     * changes by re-aiming. Any sub-1/64 depth snaps to the lattice like every other center.
+     */
+    public static PlacementPos placeAgainst(Hit hit, PlacementTransform transform, LocalBox box, double depth) {
+        Vec3 normal = hit.normal();
+        Vec3[] axes = axes(transform.rotation());
+        double scale = transform.scale();
+        double support = support(normal, axes, box.halfExtents().scale(scale));
+        Vec3 offset = box.offset().scale(scale);
+        double offsetAlongNormal = offset.x * normal.dot(axes[0])
+                + offset.y * normal.dot(axes[1])
+                + offset.z * normal.dot(axes[2]);
+        Vec3 center = hit.location().add(normal.scale(support + depth - offsetAlongNormal));
+        return new PlacementPos(quantize(center.x), quantize(center.y), quantize(center.z));
+    }
+
+    private static int quantize(double blockCoordinate) {
+        return (int) Math.round(blockCoordinate * PlacementPos.UNITS_PER_BLOCK);
+    }
+
+    /** Half-extent of the box along a unit world direction. */
+    private static double support(Vec3 direction, Vec3[] axes, Vec3 halfExtents) {
+        return halfExtents.x * Math.abs(direction.dot(axes[0]))
+                + halfExtents.y * Math.abs(direction.dot(axes[1]))
+                + halfExtents.z * Math.abs(direction.dot(axes[2]));
+    }
+
+    private static Vec3[] axes(PlacementRotation rotation) {
+        Quaternionf quaternion = rotation.toQuaternion();
+        return new Vec3[] {
+            rotate(quaternion, new Vec3(1.0, 0.0, 0.0)),
+            rotate(quaternion, new Vec3(0.0, 1.0, 0.0)),
+            rotate(quaternion, new Vec3(0.0, 0.0, 1.0))
+        };
+    }
+
+    private Vec3 axis(int index) {
+        return switch (index) {
+            case 0 -> this.axisX;
+            case 1 -> this.axisY;
+            default -> this.axisZ;
+        };
+    }
+
+    /** World center of the oriented box: the anchor plus the rotated, scaled local offset. */
+    private Vec3 boxCenter() {
+        return this.center
+                .add(this.axisX.scale(this.offset.x))
+                .add(this.axisY.scale(this.offset.y))
+                .add(this.axisZ.scale(this.offset.z));
+    }
+
+    private Vec3 extent() {
+        return new Vec3(
+                this.halfExtents.x * Math.abs(this.axisX.x)
+                        + this.halfExtents.y * Math.abs(this.axisY.x)
+                        + this.halfExtents.z * Math.abs(this.axisZ.x),
+                this.halfExtents.x * Math.abs(this.axisX.y)
+                        + this.halfExtents.y * Math.abs(this.axisY.y)
+                        + this.halfExtents.z * Math.abs(this.axisZ.y),
+                this.halfExtents.x * Math.abs(this.axisX.z)
+                        + this.halfExtents.y * Math.abs(this.axisY.z)
+                        + this.halfExtents.z * Math.abs(this.axisZ.z));
+    }
+
+    private boolean separated(Vec3 axis, Vec3 delta, Vec3 otherRadius) {
+        double own = support(axis, new Vec3[] {this.axisX, this.axisY, this.axisZ}, this.halfExtents);
+        double other = Math.abs(axis.x) * otherRadius.x
+                + Math.abs(axis.y) * otherRadius.y
+                + Math.abs(axis.z) * otherRadius.z;
+        return Math.abs(axis.dot(delta)) > own + other + EPSILON;
+    }
+
+    private Vec3 toLocal(Vec3 world) {
+        return new Vec3(world.dot(this.axisX), world.dot(this.axisY), world.dot(this.axisZ));
+    }
+
+    /** Quaternion rotation in double precision; the float quaternion only carries the angles. */
+    private static Vec3 rotate(Quaternionf quaternion, Vec3 vector) {
+        double qx = quaternion.x();
+        double qy = quaternion.y();
+        double qz = quaternion.z();
+        double qw = quaternion.w();
+        double tx = 2.0 * (qy * vector.z - qz * vector.y);
+        double ty = 2.0 * (qz * vector.x - qx * vector.z);
+        double tz = 2.0 * (qx * vector.y - qy * vector.x);
+        return new Vec3(
+                vector.x + qw * tx + qy * tz - qz * ty,
+                vector.y + qw * ty + qz * tx - qx * tz,
+                vector.z + qw * tz + qx * ty - qy * tx);
+    }
+
+    private static VoxelShape voxelize(TemplateKey key) {
+        PlacementShape local = of(new PlacementPos(0, 0, 0), key.transform(), key.box());
+        Vec3 extent = local.extent();
+        Vec3 boxCenter = local.boxCenter();
+        double[] lo = {boxCenter.x - extent.x, boxCenter.y - extent.y, boxCenter.z - extent.z};
+        double[] hi = {boxCenter.x + extent.x, boxCenter.y + extent.y, boxCenter.z + extent.z};
+        int[] min = new int[3];
+        int[] max = new int[3];
+        for (int axis = 0; axis < 3; axis++) {
+            min[axis] = (int) Math.ceil(lo[axis] * VOXELS_PER_BLOCK - 0.5);
+            max[axis] = (int) Math.floor(hi[axis] * VOXELS_PER_BLOCK - 0.5);
+            if (max[axis] < min[axis]) {
+                return Shapes.empty();
+            }
+        }
+        if (key.transform().rotation().isIdentity()) {
+            // Every cell of the range is inside an axis-aligned box: one exact box, no sampling.
+            return Shapes.create(
+                    min[0] / (double) VOXELS_PER_BLOCK,
+                    min[1] / (double) VOXELS_PER_BLOCK,
+                    min[2] / (double) VOXELS_PER_BLOCK,
+                    (max[0] + 1) / (double) VOXELS_PER_BLOCK,
+                    (max[1] + 1) / (double) VOXELS_PER_BLOCK,
+                    (max[2] + 1) / (double) VOXELS_PER_BLOCK);
+        }
+        int sizeX = max[0] - min[0] + 1;
+        int sizeY = max[1] - min[1] + 1;
+        int sizeZ = max[2] - min[2] + 1;
+        BitSetDiscreteVoxelShape cells = new BitSetDiscreteVoxelShape(sizeX, sizeY, sizeZ);
+        for (int x = min[0]; x <= max[0]; x++) {
+            for (int y = min[1]; y <= max[1]; y++) {
+                for (int z = min[2]; z <= max[2]; z++) {
+                    Vec3 cellCenter = new Vec3(
+                            (x + 0.5) / VOXELS_PER_BLOCK,
+                            (y + 0.5) / VOXELS_PER_BLOCK,
+                            (z + 0.5) / VOXELS_PER_BLOCK);
+                    if (local.contains(cellCenter)) {
+                        cells.fill(x - min[0], y - min[1], z - min[2]);
+                    }
+                }
+            }
+        }
+        if (cells.isEmpty()) {
+            return Shapes.empty();
+        }
+        return new VoxelizedShape(cells, coordinates(min[0], sizeX), coordinates(min[1], sizeY), coordinates(min[2], sizeZ));
+    }
+
+    private static double[] coordinates(int min, int size) {
+        double[] coords = new double[size + 1];
+        for (int i = 0; i <= size; i++) {
+            coords[i] = (min + i) / (double) VOXELS_PER_BLOCK;
+        }
+        return coords;
+    }
+
+    /** {@link ArrayVoxelShape}'s array constructor is protected; the coords are 1/16 steps around the template origin. */
+    private static final class VoxelizedShape extends ArrayVoxelShape {
+        private VoxelizedShape(DiscreteVoxelShape cells, double[] xs, double[] ys, double[] zs) {
+            super(cells, xs, ys, zs);
+        }
+    }
+}

@@ -1,0 +1,9 @@
+{
+  DataVersion: 3955,
+  size: [1, 2, 1],
+  palette: ["minecraft:stone"],
+  data: [
+    { pos: [0, 0, 0], state: "minecraft:stone" }
+  ],
+  entities: []
+}

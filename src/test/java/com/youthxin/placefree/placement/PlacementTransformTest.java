@@ -1,0 +1,88 @@
+package com.youthxin.placefree.placement;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import io.netty.buffer.Unpooled;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Issue 12 scale trust boundary: sanitizeBlockScale snaps to the 0.25 grid and clamps to the
+ * spec Q5 block range [0.5, 1.0]; non-finite input falls back to 1. Every expectation is a
+ * hand-computed literal (steps = round(scale / 0.25), snapped = steps * 0.25, then clamp),
+ * never recomputed from the production math.
+ */
+class PlacementTransformTest {
+    @Test
+    void onGridScalesPassThroughUnchanged() {
+        // 0.5/0.25 = 2, 0.75/0.25 = 3, 1.0/0.25 = 4: already on grid and in range.
+        assertEquals(0.5F, PlacementTransform.sanitizeBlockScale(0.5F));
+        assertEquals(0.75F, PlacementTransform.sanitizeBlockScale(0.75F));
+        assertEquals(1.0F, PlacementTransform.sanitizeBlockScale(1.0F));
+    }
+
+    @Test
+    void offGridScalesSnapToTheNearestQuarter() {
+        // 0.4/0.25 = 1.6 -> 2 -> 0.5; 0.6/0.25 = 2.4 -> 2 -> 0.5; 0.9/0.25 = 3.6 -> 4 -> 1.0.
+        assertEquals(0.5F, PlacementTransform.sanitizeBlockScale(0.4F));
+        assertEquals(0.5F, PlacementTransform.sanitizeBlockScale(0.6F));
+        assertEquals(1.0F, PlacementTransform.sanitizeBlockScale(0.9F));
+        // Exact half-step ties round half-up: 0.625/0.25 = 2.5 -> 3 -> 0.75;
+        // 0.375/0.25 = 1.5 -> 2 -> 0.5; 0.875/0.25 = 3.5 -> 4 -> 1.0.
+        assertEquals(0.75F, PlacementTransform.sanitizeBlockScale(0.625F));
+        assertEquals(0.5F, PlacementTransform.sanitizeBlockScale(0.375F));
+        assertEquals(1.0F, PlacementTransform.sanitizeBlockScale(0.875F));
+    }
+
+    @Test
+    void outOfRangeScalesClampToTheBlockBounds() {
+        // 0.25 -> 1 step -> 0.25, clamped up to 0.5; -3.0 -> -12 steps -> -3.0 -> 0.5.
+        assertEquals(0.5F, PlacementTransform.sanitizeBlockScale(0.25F));
+        assertEquals(0.5F, PlacementTransform.sanitizeBlockScale(-3.0F));
+        // 1.2 -> 4.8 -> 5 steps -> 1.25, clamped down to 1.0; 2.0 -> 8 steps -> 2.0 -> 1.0.
+        assertEquals(1.0F, PlacementTransform.sanitizeBlockScale(1.2F));
+        assertEquals(1.0F, PlacementTransform.sanitizeBlockScale(2.0F));
+        // Float.MAX_VALUE is finite: the snap stays finite in float math, so the clamp wins.
+        assertEquals(1.0F, PlacementTransform.sanitizeBlockScale(Float.MAX_VALUE));
+    }
+
+    @Test
+    void nonFiniteScalesFallBackToOne() {
+        assertEquals(1.0F, PlacementTransform.sanitizeBlockScale(Float.NaN));
+        assertEquals(1.0F, PlacementTransform.sanitizeBlockScale(Float.POSITIVE_INFINITY));
+        assertEquals(1.0F, PlacementTransform.sanitizeBlockScale(Float.NEGATIVE_INFINITY));
+    }
+
+    @Test
+    void itemScalesClampToTheWiderItemRange() {
+        // 0.5/1.0/1.5/2.0 are on grid and inside [0.5, 2.0].
+        assertEquals(0.5F, PlacementTransform.sanitizeItemScale(0.5F));
+        assertEquals(1.0F, PlacementTransform.sanitizeItemScale(1.0F));
+        assertEquals(1.5F, PlacementTransform.sanitizeItemScale(1.5F));
+        assertEquals(2.0F, PlacementTransform.sanitizeItemScale(2.0F));
+        // 0.25 snaps to one step then clamps up; 2.25/3.0 clamp down to 2.0.
+        assertEquals(0.5F, PlacementTransform.sanitizeItemScale(0.25F));
+        assertEquals(2.0F, PlacementTransform.sanitizeItemScale(2.25F));
+        assertEquals(2.0F, PlacementTransform.sanitizeItemScale(3.0F));
+        // Non-finite input still falls back to 1 regardless of the range.
+        assertEquals(1.0F, PlacementTransform.sanitizeItemScale(Float.NaN));
+    }
+
+    @Test
+    void wireRoundtripCarriesRotationThenScale() {
+        // Wire order: rotation x/y/z floats then the scale float; 15/30/45 and 0.75 are exact
+        // in binary, so the decoded record equals the original field for field.
+        PlacementTransform transform =
+                new PlacementTransform(new PlacementRotation(15.0F, 30.0F, 45.0F), 0.75F);
+        RegistryFriendlyByteBuf buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+        transform.write(buffer);
+        buffer.readerIndex(0);
+        assertEquals(transform, PlacementTransform.read(buffer));
+
+        buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+        PlacementTransform.IDENTITY.write(buffer);
+        buffer.readerIndex(0);
+        assertEquals(PlacementTransform.IDENTITY, PlacementTransform.read(buffer));
+    }
+}

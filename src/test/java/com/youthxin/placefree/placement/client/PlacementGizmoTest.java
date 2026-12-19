@@ -1,0 +1,329 @@
+package com.youthxin.placefree.placement.client;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.youthxin.placefree.placement.PlacementPos;
+import com.youthxin.placefree.placement.PlacementRotation;
+import com.youthxin.placefree.testsupport.NeoForgeTestBootstrap;
+import java.util.Optional;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Quaternionf;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Headless geometry of the GLOBAL gizmo: nearest-handle ray hits (center sphere, axis
+ * capsules, plane boxes, rotation ring bands, axis-tip scale cubes), constrained drag
+ * solving without start jumps (move, world-axis rotation, scale distance ratio),
+ * parallel-ray stability and the commit grids (1/64 center, whole-block sprint center,
+ * 1°/90° rotation including half-degree rounding and the full-turn wrap).
+ */
+class PlacementGizmoTest {
+    private static final Vec3 ORIGIN = Vec3.ZERO;
+    private static final double EPS = 1.0E-9;
+
+    @BeforeAll
+    static void bootstrap() {
+        NeoForgeTestBootstrap.bootstrap();
+    }
+
+    private static void assertVec(Vec3 expected, Vec3 actual) {
+        assertEquals(expected.x, actual.x, EPS);
+        assertEquals(expected.y, actual.y, EPS);
+        assertEquals(expected.z, actual.z, EPS);
+    }
+
+    @Test
+    void centerSphereWinsTheNearestHitAlongTheAxisRay() {
+        Optional<PlacementGizmo.Hit> hit =
+                PlacementGizmo.hit(new Vec3(-2, 0, 0), new Vec3(1, 0, 0), ORIGIN, 1.0F);
+        assertTrue(hit.isPresent());
+        assertEquals(PlacementGizmo.Handle.CENTER, hit.get().handle());
+        assertVec(new Vec3(-0.12, 0, 0), hit.get().point());
+        assertEquals(hit.get().point().subtract(new Vec3(-2, 0, 0)).lengthSqr(),
+                hit.get().distanceSquared(), EPS);
+    }
+
+    @Test
+    void axisAndScaleTipsKeepAxiomProportions() {
+        assertEquals(1.5, PlacementGizmo.AXIS_LENGTH, EPS);
+        assertEquals(PlacementGizmo.AXIS_LENGTH / 5.0, PlacementGizmo.CONE_LENGTH, EPS);
+        assertTrue(2.0 * PlacementGizmo.AXIS_LENGTH > 2.0 * PlacementGizmo.RING_RADIUS,
+                "the bidirectional rod must extend beyond both sides of the ring");
+        assertEquals(1.4 * PlacementGizmo.AXIS_LENGTH, PlacementGizmo.SCALE_TIP_OFFSET, EPS,
+                "Axiom places scale at axis + cone + axis/5");
+        assertTrue(PlacementGizmo.SCALE_TIP_OFFSET - PlacementGizmo.SCALE_TIP_HIT_HALF
+                        > PlacementGizmo.AXIS_LENGTH + PlacementGizmo.CONE_LENGTH,
+                "scale hit boxes must not overlap the arrow tips");
+    }
+
+    @Test
+    void axisRodHitsBeyondTheCenterSphere() {
+        Optional<PlacementGizmo.Hit> hit =
+                PlacementGizmo.hit(new Vec3(0.5, -2, 0.10), new Vec3(0, 1, 0), ORIGIN, 1.0F);
+        assertTrue(hit.isPresent());
+        assertEquals(PlacementGizmo.Handle.AXIS_X, hit.get().handle());
+        assertVec(new Vec3(0.5, 0, 0.10), hit.get().point());
+    }
+
+    @Test
+    void negativeAxisRodsHitBeyondTheRing() {
+        Optional<PlacementGizmo.Hit> x =
+                PlacementGizmo.hit(new Vec3(-1.4, -2, 0), new Vec3(0, 1, 0), ORIGIN, 1.0F);
+        assertEquals(PlacementGizmo.Handle.AXIS_X, x.orElseThrow().handle());
+        assertVec(new Vec3(-1.4, -0.10, 0), x.orElseThrow().point());
+
+        Optional<PlacementGizmo.Hit> y =
+                PlacementGizmo.hit(new Vec3(-2, -1.4, 0), new Vec3(1, 0, 0), ORIGIN, 1.0F);
+        assertEquals(PlacementGizmo.Handle.AXIS_Y, y.orElseThrow().handle());
+        assertVec(new Vec3(-0.10, -1.4, 0), y.orElseThrow().point());
+
+        Optional<PlacementGizmo.Hit> z =
+                PlacementGizmo.hit(new Vec3(0, -2, -1.4), new Vec3(0, 1, 0), ORIGIN, 1.0F);
+        assertEquals(PlacementGizmo.Handle.AXIS_Z, z.orElseThrow().handle());
+        assertVec(new Vec3(0, -0.10, -1.4), z.orElseThrow().point());
+    }
+
+    @Test
+    void axisCapsuleCoversFarRodAndCameraFacingCone() {
+        Optional<PlacementGizmo.Hit> farRod = PlacementGizmo.hit(
+                new Vec3(-1, -6, 0), new Vec3(1, 3, 0).normalize(), ORIGIN, 1.0F);
+        assertEquals(PlacementGizmo.Handle.AXIS_X, farRod.orElseThrow().handle());
+        assertVec(new Vec3(2.9 / 3.0, -0.10, 0), farRod.orElseThrow().point());
+
+        Optional<PlacementGizmo.Hit> cone =
+                PlacementGizmo.hit(new Vec3(1.7, -2, 0), new Vec3(0, 1, 0), ORIGIN, 1.0F);
+        assertEquals(PlacementGizmo.Handle.AXIS_X, cone.orElseThrow().handle());
+        assertVec(new Vec3(1.7, -0.10, 0), cone.orElseThrow().point());
+    }
+
+    @Test
+    void lineWidthScalesWithPhysicalWindowWidth() {
+        assertEquals(6.0F, PlacementGizmoRenderer.lineWidth(1920));
+        assertEquals(12.0F, PlacementGizmoRenderer.lineWidth(3840));
+        assertEquals(6.0F, PlacementGizmoRenderer.lineWidth(1280), "low resolutions keep the 6px minimum");
+    }
+
+    @Test
+    void planeQuadHitsOnItsMissingAxisPlane() {
+        Optional<PlacementGizmo.Hit> hit =
+                PlacementGizmo.hit(new Vec3(0.5, 0.5, -2), new Vec3(0, 0, 1), ORIGIN, 1.0F);
+        assertTrue(hit.isPresent());
+        assertEquals(PlacementGizmo.Handle.PLANE_XY, hit.get().handle());
+        assertVec(new Vec3(0.5, 0.5, -0.065), hit.get().point());
+    }
+
+    @Test
+    void negativeCameraQuadrantMovesAxisPlaneAndScaleHitsTogether() {
+        assertEquals(new PlacementGizmo.Quadrant(-1, 1, -1),
+                PlacementGizmo.quadrant(new Vec3(-2, 3, -4), ORIGIN));
+
+        Optional<PlacementGizmo.Hit> axis = PlacementGizmo.hit(
+                new Vec3(-0.5, -2, 0.10), new Vec3(0, 1, 0), ORIGIN, 1.0F);
+        assertEquals(PlacementGizmo.Handle.AXIS_X, axis.orElseThrow().handle());
+        assertVec(new Vec3(-0.5, 0, 0.10), axis.orElseThrow().point());
+
+        Optional<PlacementGizmo.Hit> plane = PlacementGizmo.hit(
+                new Vec3(-0.5, -0.5, 2), new Vec3(0, 0, -1), ORIGIN, 1.0F);
+        assertEquals(PlacementGizmo.Handle.PLANE_XY, plane.orElseThrow().handle());
+        assertVec(new Vec3(-0.5, -0.5, 0.065), plane.orElseThrow().point());
+
+        Optional<PlacementGizmo.Hit> scale = PlacementGizmo.hit(
+                new Vec3(-3, 0, 1), new Vec3(0.9, 0, -1).normalize(), ORIGIN, 1.0F);
+        assertEquals(PlacementGizmo.Handle.SCALE_X, scale.orElseThrow().handle());
+        assertVec(new Vec3(-2.217, 0, 0.13), scale.orElseThrow().point());
+    }
+
+    @Test
+    void missAndBackwardRaysReturnEmpty() {
+        assertTrue(PlacementGizmo.hit(new Vec3(5, 5, 5), new Vec3(1, 0, 0), ORIGIN, 1.0F).isEmpty());
+        assertTrue(PlacementGizmo.hit(new Vec3(3, 0, 0), new Vec3(1, 0, 0), ORIGIN, 1.0F).isEmpty(),
+                "handles behind the eye never hit");
+    }
+
+    @Test
+    void geometryFollowsCenterAndScale() {
+        Optional<PlacementGizmo.Hit> translated = PlacementGizmo.hit(
+                new Vec3(10, 20, 28), new Vec3(0, 0, 1), new Vec3(10, 20, 30), 1.0F);
+        assertEquals(PlacementGizmo.Handle.CENTER, translated.orElseThrow().handle());
+        assertVec(new Vec3(10, 20, 29.88), translated.orElseThrow().point());
+        Optional<PlacementGizmo.Hit> scaled =
+                PlacementGizmo.hit(new Vec3(-4, 0, 0), new Vec3(1, 0, 0), ORIGIN, 2.0F);
+        assertVec(new Vec3(-0.24, 0, 0), scaled.orElseThrow().point());
+    }
+
+    @Test
+    void axisDragMovesOnlyAlongItsAxisWithoutStartJump() {
+        Vec3 eye = new Vec3(0.5, -2, 0);
+        Vec3 dir = new Vec3(0, 1, 0);
+        Vec3 anchor = PlacementGizmo.dragCenter(PlacementGizmo.Handle.AXIS_X, eye, dir, ORIGIN, ORIGIN);
+        assertVec(new Vec3(0.5, 0, 0), anchor);
+        assertVec(ORIGIN, PlacementGizmo.dragCenter(PlacementGizmo.Handle.AXIS_X, eye, dir, ORIGIN, anchor));
+        assertVec(new Vec3(1, 0, 0), PlacementGizmo.dragCenter(
+                PlacementGizmo.Handle.AXIS_X, new Vec3(1.5, -2, 0), dir, ORIGIN, anchor));
+    }
+
+    @Test
+    void planeDragKeepsTheMissingAxisFixed() {
+        Vec3 dir = new Vec3(0, 0, 1);
+        Vec3 eye = new Vec3(0.5, 0.5, -2);
+        Vec3 anchor = PlacementGizmo.dragCenter(PlacementGizmo.Handle.PLANE_XY, eye, dir, ORIGIN, ORIGIN);
+        assertVec(new Vec3(0.5, 0.5, 0), anchor);
+        assertVec(new Vec3(1, 2, 0), PlacementGizmo.dragCenter(
+                PlacementGizmo.Handle.PLANE_XY, new Vec3(1.5, 2.5, -2), dir, ORIGIN, anchor));
+    }
+
+    @Test
+    void centerDragRidesTheViewNormalPlane() {
+        Vec3 dir = new Vec3(0, 0, 1);
+        Vec3 eye = new Vec3(0, 0, -2);
+        Vec3 anchor = PlacementGizmo.dragCenter(PlacementGizmo.Handle.CENTER, eye, dir, ORIGIN, ORIGIN);
+        assertVec(ORIGIN, anchor);
+        assertVec(new Vec3(1, 1, 0), PlacementGizmo.dragCenter(
+                PlacementGizmo.Handle.CENTER, new Vec3(1, 1, -2), dir, ORIGIN, anchor));
+    }
+
+    @Test
+    void parallelRaysKeepTheStartCenter() {
+        Vec3 start = new Vec3(2, 3, 4);
+        assertVec(start, PlacementGizmo.dragCenter(
+                PlacementGizmo.Handle.AXIS_X, new Vec3(0.5, -2, 0), new Vec3(1, 0, 0), start, start));
+        assertVec(start, PlacementGizmo.dragCenter(
+                PlacementGizmo.Handle.PLANE_XY, new Vec3(0.5, 0.5, -2), new Vec3(1, 0, 0), start, start));
+    }
+
+    @Test
+    void quantizeSnapsToTheSixtyFourthGrid() {
+        assertEquals(new PlacementPos(3, 5, -7),
+                PlacementGizmo.quantize(new Vec3(3.0 / 64, 5.0 / 64, -7.0 / 64)));
+        assertEquals(new PlacementPos(1, 0, 0),
+                PlacementGizmo.quantize(new Vec3(0.5 / 64, 0, 0)), "Math.round half-up boundary");
+        assertEquals(new PlacementPos(0, 0, 0),
+                PlacementGizmo.quantize(new Vec3(-0.5 / 64, 0, 0)), "Math.round rounds -0.5 to zero");
+        assertEquals(new PlacementPos(-1, 0, 0),
+                PlacementGizmo.quantize(new Vec3(-1.5 / 64, 0, 0)),
+                "Math.round rounds -1.5 toward zero, not away from it");
+    }
+
+    @Test
+    void quantizeBlocksSnapsToWholeBlocks() {
+        assertEquals(new PlacementPos(64, -64, 64),
+                PlacementGizmo.quantizeBlocks(new Vec3(0.51, -0.51, 1.49)));
+        assertEquals(new PlacementPos(0, 0, 0),
+                PlacementGizmo.quantizeBlocks(new Vec3(0.49, -0.49, 0.49)));
+    }
+
+    @Test
+    void ringBandHitsAndTheHoleMisses() {
+        Optional<PlacementGizmo.Hit> hit =
+                PlacementGizmo.hit(new Vec3(0.9, 0.9, -3), new Vec3(0, 0, 1), ORIGIN, 1.0F);
+        assertTrue(hit.isPresent());
+        assertEquals(PlacementGizmo.Handle.RING_Z, hit.get().handle(),
+                "a +Z ray is parallel to the X/Y ring planes; only the Z ring hits");
+        assertVec(new Vec3(0.9, 0.9, 0), hit.get().point());
+        assertTrue(PlacementGizmo.hit(new Vec3(0.9, 0.3, -3), new Vec3(0, 0, 1), ORIGIN, 1.0F).isEmpty(),
+                "a ray through the ring hole hits nothing");
+    }
+
+    @Test
+    void ringClipsCrossingSegmentsAtTheCameraCutoffPlane() {
+        Vec3 targetMinusCamera = new Vec3(0, 0, -1);
+        // RING_X uses u=Y, v=Z. A camera on +Z keeps the +Z/front endpoint and rejects -Z.
+        double front = PlacementGizmo.ringPlaneDistance(0, 0, 0, 1, targetMinusCamera);
+        double back = PlacementGizmo.ringPlaneDistance(0, 0, 0, -1, targetMinusCamera);
+        assertTrue(PlacementGizmo.frontRingPoint(front));
+        assertFalse(PlacementGizmo.frontRingPoint(back));
+
+        double factor = PlacementGizmo.ringClipFactor(front, back);
+        double clippedV = 1 + (-1 - 1) * factor;
+        assertEquals(-PlacementGizmo.RING_CLIP_OFFSET, clippedV, EPS);
+        assertEquals(PlacementGizmo.RING_CLIP_OFFSET,
+                PlacementGizmo.ringPlaneDistance(0, 0, 0, clippedV, targetMinusCamera), EPS);
+
+        double reverseFactor = PlacementGizmo.ringClipFactor(back, front);
+        double reverseClippedV = -1 + (1 - -1) * reverseFactor;
+        assertEquals(-PlacementGizmo.RING_CLIP_OFFSET, reverseClippedV, EPS,
+                "entering and leaving the front half meet the same plane");
+    }
+
+    @Test
+    void scaleTipBeatsTheAxisCapFromBeyond() {
+        Optional<PlacementGizmo.Hit> hit = PlacementGizmo.hit(
+                new Vec3(3, 0, 1), new Vec3(-0.9, 0, -1).normalize(), ORIGIN, 1.0F);
+        assertTrue(hit.isPresent());
+        assertEquals(PlacementGizmo.Handle.SCALE_X, hit.get().handle());
+        assertVec(new Vec3(2.217, 0, 0.13), hit.get().point());
+    }
+
+    @Test
+    void ringAngleMeasuresRightHandedAndParallelRaysAreNaN() {
+        assertEquals(Math.PI / 4, PlacementGizmo.ringAngle(
+                PlacementGizmo.Handle.RING_Z, new Vec3(1, 1, -2), new Vec3(0, 0, 1), ORIGIN), EPS);
+        assertEquals(Math.PI / 2, PlacementGizmo.ringAngle(
+                PlacementGizmo.Handle.RING_Y, new Vec3(1, -2, 0), new Vec3(0, 1, 0), ORIGIN), EPS);
+        assertTrue(Double.isNaN(PlacementGizmo.ringAngle(
+                PlacementGizmo.Handle.RING_Z, new Vec3(1, 1, -2), new Vec3(1, 0, 0), ORIGIN)));
+    }
+
+    @Test
+    void ringDragRotatesAboutTheWorldAxisWithoutStartJump() {
+        Quaternionf identity = new Quaternionf();
+        Vec3 dir = new Vec3(0, 0, 1);
+        Vec3 eye = new Vec3(0, 1, -2);
+        double anchor = PlacementGizmo.ringAngle(PlacementGizmo.Handle.RING_Z, eye, dir, ORIGIN);
+        Quaternionf unchanged = PlacementGizmo.dragRotation(
+                PlacementGizmo.Handle.RING_Z, eye, dir, ORIGIN, identity, anchor);
+        assertEquals(0.0F, unchanged.x(), 1.0E-6F);
+        assertEquals(0.0F, unchanged.y(), 1.0E-6F);
+        assertEquals(0.0F, unchanged.z(), 1.0E-6F);
+        assertEquals(1.0F, unchanged.w(), 1.0E-6F);
+        Quaternionf quarter = PlacementGizmo.dragRotation(
+                PlacementGizmo.Handle.RING_Z, eye, dir, ORIGIN, identity, 0.0);
+        PlacementRotation euler = PlacementRotation.fromQuaternion(quarter);
+        assertEquals(0.0F, euler.x(), 1.0E-4F);
+        assertEquals(0.0F, euler.y(), 1.0E-4F);
+        assertEquals(90.0F, euler.z(), 1.0E-4F);
+        Quaternionf parallel = PlacementGizmo.dragRotation(
+                PlacementGizmo.Handle.RING_Z, new Vec3(1, 1, -2), new Vec3(1, 0, 0),
+                ORIGIN, quarter, 0.0);
+        assertEquals(quarter.x(), parallel.x(), EPS);
+        assertEquals(quarter.w(), parallel.w(), EPS);
+    }
+
+    @Test
+    void quantizeRotationMirrorsTheServerGrid() {
+        assertEquals(new PlacementRotation(8.0F, 352.0F, 353.0F),
+                PlacementGizmo.quantizeRotation(new PlacementRotation(7.6F, -8.0F, 352.6F), 1.0F));
+        assertEquals(new PlacementRotation(1.0F, 0.0F, 0.0F),
+                PlacementGizmo.quantizeRotation(new PlacementRotation(0.5F, -0.5F, 359.5F), 1.0F),
+                "half degrees round up; the negative half and the full turn wrap to zero");
+        assertEquals(new PlacementRotation(0.0F, 0.0F, 0.0F),
+                PlacementGizmo.quantizeRotation(new PlacementRotation(359.6F, 0.0F, 0.0F), 1.0F),
+                "a near-full turn rounds back to zero");
+        assertEquals(new PlacementRotation(90.0F, 90.0F, 0.0F),
+                PlacementGizmo.quantizeRotation(new PlacementRotation(46.0F, 134.0F, -1.0F), 90.0F));
+        assertEquals(new PlacementRotation(0.0F, 0.0F, 0.0F),
+                PlacementGizmo.quantizeRotation(
+                        new PlacementRotation(Float.NaN, Float.POSITIVE_INFINITY, 0.0F), 1.0F));
+    }
+
+    @Test
+    void axisParameterProjectsTheRayAndParallelRaysAreNaN() {
+        assertEquals(2.0, PlacementGizmo.axisParameter(
+                PlacementGizmo.Handle.SCALE_X, new Vec3(2, 1, -3), new Vec3(0, 0, 1), ORIGIN), EPS);
+        assertTrue(Double.isNaN(PlacementGizmo.axisParameter(
+                PlacementGizmo.Handle.SCALE_X, new Vec3(2, 1, -3), new Vec3(1, 0, 0), ORIGIN)));
+    }
+
+    @Test
+    void scaleDragIsTheDistanceRatioWithDegenerateGuards() {
+        assertEquals(1.5, PlacementGizmo.dragScale(1.0, 2.0, 3.0), EPS);
+        assertEquals(0.5, PlacementGizmo.dragScale(1.0, 2.0, 1.0), EPS);
+        assertEquals(1.0, PlacementGizmo.dragScale(1.0, 2.0, Double.NaN), EPS);
+        assertEquals(1.0, PlacementGizmo.dragScale(1.0, Double.NaN, 3.0), EPS,
+                "a drag started parallel to the axis keeps its scale after turning away");
+        assertEquals(1.0, PlacementGizmo.dragScale(1.0, 0.0, 3.0), EPS);
+    }
+}

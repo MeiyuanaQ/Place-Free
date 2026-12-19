@@ -1,0 +1,16 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="All Rights Reserved"
+
+[[mods]]
+modId="placefree_clienttest"
+version="1.0.0"
+displayName="placefree Client Test Harness"
+description='''Test-only real-client harness for placefree. Loaded exclusively by the client smoke runs; never shipped in the release jar.'''
+
+[[dependencies.placefree_clienttest]]
+modId="placefree"
+type="required"
+versionRange="[0,)"
+ordering="AFTER"
+side="BOTH"

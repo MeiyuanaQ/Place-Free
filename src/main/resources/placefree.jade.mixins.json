@@ -1,0 +1,15 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "com.youthxin.placefree.mixin.jade",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "com.youthxin.placefree.mixin.jade.JadeCompatMixinPlugin",
+  "priority": 1500,
+  "mixins": [],
+  "client": [
+    "RayTracingMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

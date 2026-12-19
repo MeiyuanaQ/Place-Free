@@ -1,0 +1,8 @@
+{
+  "key.categories.placefree": "自由放置",
+  "key.placefree.free_placement": "自由放置（按住）",
+  "key.placefree.toggle_form": "切换方块/物品形态",
+  "placefree.form.block": "方块形态",
+  "placefree.form.item": "物品形态",
+  "placefree.jade.item_count": "数量：%s"
+}

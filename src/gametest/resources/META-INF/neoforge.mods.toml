@@ -1,0 +1,16 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="All Rights Reserved"
+
+[[mods]]
+modId="placefree_gametest"
+version="1.0.0"
+displayName="placefree GameTest Harness"
+description='''Test-only GameTest harness for placefree. Loaded exclusively by the gameTestServer run; never shipped in the release jar.'''
+
+[[dependencies.placefree_gametest]]
+modId="placefree"
+type="required"
+versionRange="[0,)"
+ordering="AFTER"
+side="BOTH"

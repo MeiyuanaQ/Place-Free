@@ -1,0 +1,22 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.youthxin.placefree.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "BlockCollisionsMixin",
+    "ClipContextAccessor",
+    "LevelMixin",
+    "LevelTicksMixin",
+    "ServerLevelMixin"
+  ],
+  "client": [
+    "GameRendererMixin",
+    "MinecraftMixin",
+    "MultiPlayerGameModeMixin",
+    "RenderSectionMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

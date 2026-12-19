@@ -1,0 +1,8 @@
+{
+  "key.categories.placefree": "Placefree",
+  "key.placefree.free_placement": "Free Placement (Hold)",
+  "key.placefree.toggle_form": "Toggle Block/Item Form",
+  "placefree.form.block": "Block Form",
+  "placefree.form.item": "Item Form",
+  "placefree.jade.item_count": "Count: %s"
+}

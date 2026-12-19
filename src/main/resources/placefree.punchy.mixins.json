@@ -1,0 +1,16 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "com.youthxin.placefree.mixin.punchy",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "com.youthxin.placefree.mixin.punchy.PunchyCompatMixinPlugin",
+  "priority": 1500,
+  "mixins": [],
+  "client": [
+    "MiningActionTrackerMixin",
+    "MultiPlayerGameModeMiningMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

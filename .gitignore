@@ -1,0 +1,71 @@
+### Gradle ###
+.gradle
+build/
+!gradle/wrapper/gradle-wrapper.jar
+!**/src/**/build/
+
+### IntelliJ IDEA ###
+.idea/
+*.iws
+*.iml
+*.ipr
+out/
+!**/src/**/out/
+
+.run/
+
+### Eclipse ###
+.apt_generated
+.classpath
+.eclipse/
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+bin/
+!**/src/**/bin/
+
+### VS Code ###
+.vscode/
+
+### Mac OS ###
+.DS_Store
+
+### Minecraft Modding ###
+run/
+!**/src/**/run/
+**/src/generated/**/.cache/
+repo/
+!**/src/**/repo/
+
+### Python ###
+__pycache__/
+*.py[cod]
+
+### Vendored upstream reference clones (read-only, own git history) ###
+reference/upstream/
+
+### Local Windows visual-handoff jar archives (rollback artifacts, not source) ###
+.scratch/visual-handoff/
+
+### Locally downloaded hard-dependency jars for Windows deployment (build resolves them from Maven) ###
+libs/
+
+### Local server/client logs (regenerated every run) ###
+logs/
+
+### Internal AI workflow state (local only, not published) ###
+.scratch/
+.omp/
+WATCHDOG.yml
+AGENTS.md
+GLOSSARY.md
+CODING_STANDARDS.md
+物品形态选中轮廓_PLAN.md
+docs/
+scripts/
+tools/
+
+### Third-party reference material (local only; licenses forbid redistribution) ###
+reference/
