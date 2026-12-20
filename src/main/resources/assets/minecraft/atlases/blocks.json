@@ -1,0 +1,11 @@
+{
+  "sources": [
+    { "type": "single", "resource": "minecraft:entity/chest/normal" },
+    { "type": "single", "resource": "minecraft:entity/chest/trapped" },
+    { "type": "single", "resource": "minecraft:entity/chest/ender" },
+    { "type": "directory", "source": "entity/bed", "prefix": "entity/bed/" },
+    { "type": "single", "resource": "minecraft:entity/banner_base" },
+    { "type": "directory", "source": "entity/banner", "prefix": "entity/banner/" },
+    { "type": "directory", "source": "entity/shulker", "prefix": "entity/shulker/" }
+  ]
+}

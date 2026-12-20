@@ -73,11 +73,6 @@ public final class PlacementSectionRenderer {
             if (placement.equals(dragSuppressed)) {
                 continue;
             }
-            if (placement instanceof BlockPlacement block && PlacementDynamicRenderer.isDynamicBlock(block)) {
-                // A bed has no baked block model; the dynamic renderer draws it per frame, so it
-                // contributes no chunk geometry and no coplanar winners.
-                continue;
-            }
             boolean local = placement.center().sectionPos().equals(section);
             hasLocal |= local;
             if (placement instanceof BlockPlacement block) {

@@ -66,6 +66,14 @@ CODING_STANDARDS.md
 docs/
 scripts/
 tools/
+!scripts/
+scripts/*
+!scripts/ai_test.py
+!scripts/check_text.py
+!scripts/test_ai_test.py
+!scripts/test_check_text.py
+!scripts/check_workflow_contract.py
+!scripts/test_workflow_contract.py
 
 ### Third-party reference material (local only; licenses forbid redistribution) ###
 reference/

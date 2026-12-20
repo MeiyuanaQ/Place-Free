@@ -142,10 +142,6 @@ public final class PlacementPreviewRenderer {
                 PlacementRenderPreparation.haloPlacements(mc.level, center.sectionPos()),
                 dragSuppressed)) {
             if (other instanceof BlockPlacement block) {
-                if (PlacementDynamicRenderer.isDynamicBlock(block)) {
-                    // Beds draw dynamically and bake no faces, so they register no winners.
-                    continue;
-                }
                 long otherSeed = block.state().getSeed(block.center().blockPos());
                 PlacementCoplanarCulling.register(
                         index, block, PlacementRenderPreparation.modelFor(block, mc.getBlockRenderer()),
@@ -182,54 +178,42 @@ public final class PlacementPreviewRenderer {
         PoseStack pose = event.getPoseStack();
         MultiBufferSource.BufferSource source = mc.renderBuffers().bufferSource();
         if (placement instanceof BlockPlacement block) {
-            if (PlacementDynamicRenderer.isDynamicBlock(block)) {
-                pose.pushPose();
-                pose.translate(
-                        renderX - center.blockX(),
-                        renderY - center.blockY(),
-                        renderZ - center.blockZ());
-                PlacementDynamicRenderer.drawWorld(
-                        block, pose, cameraPos, ghost ? ghostAllSheets(source) : source, mc.level);
-                pose.popPose();
-                if (ghost) {
-                    source.endBatch(Sheets.bedSheet());
-                }
-            } else {
-                BakedModel model = new PlacementSectionRenderer.CoplanarModel(
-                        PlacementRenderPreparation.modelFor(block, mc.getBlockRenderer()), block, index,
-                        PlacementFaceCulling.buriedFaces(
-                                center, block.transform(), block.localBox(), occluderShape),
-                        occluderShape, null);
-                BlockPos pos = center.blockPos();
-                pose.pushPose();
-                pose.translate(
-                        renderX - cameraPos.x,
-                        renderY - cameraPos.y,
-                        renderZ - cameraPos.z);
-                PlacementPose.applyTransform(pose, block);
-                pose.translate(-0.5, -0.5, -0.5);
-                long seed = block.state().getSeed(pos);
-                RandomSource random = RandomSource.create(seed);
-                if (ghost) {
+            BakedModel model = new PlacementSectionRenderer.CoplanarModel(
+                    PlacementRenderPreparation.modelFor(block, mc.getBlockRenderer()), block, index,
+                    PlacementFaceCulling.buriedFaces(
+                            center, block.transform(), block.localBox(), occluderShape),
+                    occluderShape, null);
+            BlockPos pos = center.blockPos();
+            pose.pushPose();
+            pose.translate(
+                    renderX - cameraPos.x,
+                    renderY - cameraPos.y,
+                    renderZ - cameraPos.z);
+            PlacementPose.applyTransform(pose, block);
+            pose.translate(-0.5, -0.5, -0.5);
+            long seed = block.state().getSeed(pos);
+            RandomSource random = RandomSource.create(seed);
+            if (ghost) {
+                for (RenderType renderType : model.getRenderTypes(block.state(), random, ModelData.EMPTY)) {
                     VertexConsumer buffer = new GhostVertexConsumer(
                             source.getBuffer(RenderType.translucent()), 0.6F);
                     mc.getBlockRenderer().getModelRenderer().tesselateBlock(
                             mc.level, model, block.state(), pos, pose, buffer, false, random, seed,
-                            OverlayTexture.NO_OVERLAY, ModelData.EMPTY, RenderType.translucent());
-                } else {
-                    // Vanilla's moving-block path preserves each model render type, converting only
-                    // translucent chunk geometry to the entity-compatible moving-block equivalent.
-                    for (RenderType renderType : model.getRenderTypes(
-                            block.state(), random, ModelData.EMPTY)) {
-                        VertexConsumer buffer = source.getBuffer(
-                                RenderTypeHelper.getMovingBlockRenderType(renderType));
-                        mc.getBlockRenderer().getModelRenderer().tesselateBlock(
-                                mc.level, model, block.state(), pos, pose, buffer, false, random, seed,
-                                OverlayTexture.NO_OVERLAY, ModelData.EMPTY, renderType);
-                    }
+                            OverlayTexture.NO_OVERLAY, ModelData.EMPTY, renderType);
                 }
-                pose.popPose();
+            } else {
+                // Vanilla's moving-block path preserves each model render type, converting only
+                // translucent chunk geometry to the entity-compatible moving-block equivalent.
+                for (RenderType renderType : model.getRenderTypes(
+                        block.state(), random, ModelData.EMPTY)) {
+                    VertexConsumer buffer = source.getBuffer(
+                            RenderTypeHelper.getMovingBlockRenderType(renderType));
+                    mc.getBlockRenderer().getModelRenderer().tesselateBlock(
+                            mc.level, model, block.state(), pos, pose, buffer, false, random, seed,
+                            OverlayTexture.NO_OVERLAY, ModelData.EMPTY, renderType);
+                }
             }
+            pose.popPose();
         } else if (placement instanceof ItemPlacement item) {
             if (item.geometry() == null && PlacementDynamicRenderer.isDynamicItem(item, mc)) {
                 pose.pushPose();

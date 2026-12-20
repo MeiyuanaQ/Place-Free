@@ -46,6 +46,9 @@ public final class PlacementCollisions {
         VoxelShape queryShape = Shapes.create(box);
         VoxelShape entityShape = onlySuffocating && entity != null ? Shapes.create(entity.getBoundingBox()) : null;
         PlacementQuery.forEach(level, box, placement -> {
+            if (placement instanceof BlockPlacement block && !PlacementShape.hasCollision(block.state())) {
+                return;
+            }
             PlacementShape shape = PlacementShape.of(placement);
             if (!shape.intersects(voxelBox)) {
                 return;
@@ -83,6 +86,9 @@ public final class PlacementCollisions {
         BlockHitResult[] best = {null};
         AABB segmentBox = new AABB(from, to).inflate(PlacementShape.VOXEL_PROTRUSION);
         PlacementQuery.forEach(level, segmentBox, placement -> {
+            if (placement instanceof BlockPlacement block && !PlacementShape.hasCollision(block.state())) {
+                return;
+            }
             PlacementShape shape = PlacementShape.of(placement);
             if (!shape.intersects(segmentBox)) {
                 return;

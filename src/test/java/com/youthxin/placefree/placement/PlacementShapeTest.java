@@ -16,6 +16,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BedPart;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -545,6 +546,32 @@ class PlacementShapeTest {
         assertEquals(0.0, box.offset().x);
         assertEquals(0.0, box.offset().y);
         assertEquals(13.0 / 32.0, box.offset().z);
+    }
+
+    @Test
+    void doubleBlockHalfGeneralizesToTallPlants() {
+        BlockState lower = Blocks.TALL_GRASS.defaultBlockState()
+                .setValue(BlockStateProperties.DOUBLE_BLOCK_HALF, DoubleBlockHalf.LOWER);
+
+        PlacementShape.SecondPart second = PlacementShape.secondPart(lower);
+
+        assertNotNull(second);
+        assertEquals(DoubleBlockHalf.UPPER, second.state().getValue(BlockStateProperties.DOUBLE_BLOCK_HALF));
+        assertEquals(new Vec3(0.0, 1.0, 0.0), second.offset());
+        assertNull(PlacementShape.secondPart(second.state()));
+        assertFalse(PlacementShape.hasCollision(lower));
+        assertFalse(PlacementShape.hasCollision(second.state()));
+    }
+
+    @Test
+    void collisionEligibilityComesFromVanillaStateRatherThanVisualBox() {
+        assertTrue(PlacementShape.hasCollision(Blocks.STONE.defaultBlockState()));
+        assertTrue(PlacementShape.hasCollision(Blocks.OAK_DOOR.defaultBlockState()));
+        assertFalse(PlacementShape.hasCollision(Blocks.TORCH.defaultBlockState()));
+        assertFalse(PlacementShape.hasCollision(Blocks.REDSTONE_WIRE.defaultBlockState()));
+        assertFalse(PlacementShape.hasCollision(Blocks.OAK_SAPLING.defaultBlockState()));
+        assertFalse(PlacementShape.hasCollision(Blocks.OAK_BUTTON.defaultBlockState()));
+        assertFalse(PlacementShape.hasCollision(Blocks.LEVER.defaultBlockState()));
     }
 
     @Test

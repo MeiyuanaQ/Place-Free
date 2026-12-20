@@ -1,8 +1,14 @@
 package com.youthxin.placefree.placement;
 
+import io.netty.buffer.ByteBuf;
+import java.util.Optional;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
 
 /**
  * One wire form for both placement kinds: fixed-point center (varints), transform, the
@@ -12,6 +18,9 @@ import net.minecraft.world.level.block.Block;
  * with their persistence kind.
  */
 public final class PlacementCodec {
+    private static final StreamCodec<ByteBuf, Optional<CompoundTag>> OPTIONAL_BLOCK_ENTITY =
+            ByteBufCodecs.optional(ByteBufCodecs.COMPOUND_TAG);
+
     private PlacementCodec() {
     }
 
@@ -24,6 +33,7 @@ public final class PlacementCodec {
         if (placement instanceof BlockPlacement block) {
             buffer.writeBoolean(false);
             buffer.writeVarInt(Block.getId(block.state()));
+            OPTIONAL_BLOCK_ENTITY.encode(buffer, Optional.ofNullable(block.blockEntityData()));
         } else if (placement instanceof ItemPlacement item) {
             buffer.writeBoolean(true);
             ItemStack.STREAM_CODEC.encode(buffer, item.stack());
@@ -50,7 +60,9 @@ public final class PlacementCodec {
             ItemGeometry geometry = buffer.readBoolean() ? ItemGeometry.read(buffer) : null;
             return new ItemPlacement(center, stack, transform, geometry, rememberOutline);
         }
-        return new BlockPlacement(center, Block.stateById(buffer.readVarInt()), transform, rememberOutline);
+        BlockState state = Block.stateById(buffer.readVarInt());
+        CompoundTag blockEntityData = OPTIONAL_BLOCK_ENTITY.decode(buffer).orElse(null);
+        return new BlockPlacement(center, state, transform, rememberOutline, blockEntityData);
     }
 
     /** One outline: the shared content form, then the remembered flag. */

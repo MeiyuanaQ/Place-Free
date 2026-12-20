@@ -89,7 +89,10 @@ public final class PlacementStorageSerializer implements IAttachmentSerializer<L
         if (state.isAir()) {
             return null;
         }
-        return new BlockPlacement(center, state, transform, rememberOutline);
+        CompoundTag blockEntityData = compound.contains("blockEntity", Tag.TAG_COMPOUND)
+                ? compound.getCompound("blockEntity")
+                : null;
+        return new BlockPlacement(center, state, transform, rememberOutline, blockEntityData);
     }
 
     @Override
@@ -135,6 +138,10 @@ public final class PlacementStorageSerializer implements IAttachmentSerializer<L
                 return null;
             }
             compound.put("state", NbtUtils.writeBlockState(block.state()));
+            CompoundTag blockEntityData = block.blockEntityData();
+            if (blockEntityData != null) {
+                compound.put("blockEntity", blockEntityData);
+            }
         } else if (placement instanceof ItemPlacement item) {
             compound.put("item", item.stack().save(provider));
             writeGeometry(compound, item.geometry());

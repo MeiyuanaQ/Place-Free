@@ -242,7 +242,7 @@ final class PlacementCommit {
             boolean canHarvest = state.canHarvestBlock(level, pos, player);
             tool.mineBlock(level, state, pos, player);
             if (canHarvest) {
-                Block.dropResources(state, level, pos, null, player, toolBeforeBreak);
+                PlacementBlockEntities.dropResources(block, level, player, toolBeforeBreak);
             }
         }
         sendChunkSnapshot(level, chunkPos);

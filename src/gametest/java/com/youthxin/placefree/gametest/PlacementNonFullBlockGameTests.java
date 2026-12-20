@@ -10,6 +10,7 @@ import com.youthxin.placefree.placement.PlacementCollisions;
 import com.youthxin.placefree.placement.PlacementPos;
 import com.youthxin.placefree.placement.PlacementShape;
 import com.youthxin.placefree.placement.PlacementStorage;
+import com.youthxin.placefree.placement.PlacementTargeting;
 import com.youthxin.placefree.placement.PlacementTransform;
 import io.netty.buffer.Unpooled;
 import java.util.ArrayList;
@@ -31,9 +32,9 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.FaceAttachedHorizontalDirectionalBlock;
@@ -42,6 +43,8 @@ import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.AttachFace;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.block.state.properties.Half;
 import net.minecraft.world.level.block.state.properties.StairsShape;
 import net.minecraft.world.level.chunk.ChunkAccess;
@@ -59,10 +62,9 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 /**
  * Issue 38 non-full-block expansion: lantern (ground/hanging), stairs (bounding OBB of the L
  * shape, ADR-0003 coarse phase), fence (1.5-high collision crossing the anchor cell), button and
- * lever all place through the real service with state-driven local boxes; empty-collision blocks
- * (torch/flowers) are rejected on the shared candidate path that also feeds the ghost preview;
- * the noCollission switch components (button/lever, spec Q14/Q22) fall back to their visual
- * shape so the placement still collides (Q1).
+ * lever all place through the real service with state-driven local boxes. Empty-collision blocks
+ * keep their visual box for targeting and outlines while vanilla physics and COLLIDER rays skip
+ * them; buttons and levers follow the same rule rather than retaining a collision exception.
  * Drives only the public placement service, storage snapshot, vanilla physics, chunk NBT and the
  * S2C wire; every expected number is hand-computed from the vanilla collision shapes, never from
  * the production geometry.
@@ -259,7 +261,7 @@ public final class PlacementNonFullBlockGameTests {
         // (5,0,6)-(11,2,10)/16: half extents (0.1875,0.0625,0.125), offset (0,-0.4375,0).
         // Anchor lift = 0.0625 + 0.4375 = 0.5; the 2px box sits on the support top. Vanilla
         // buttons are noCollission: this is the visual shape LocalBox.of falls back to (issue 38
-        // switch-class exception), and the placement itself still collides.
+        // switch-class exception); physical collision queries now skip the placement.
         BlockHitResult hit = topFaceHit(supportAbs, 0.5, 0.5);
         PlacementPos expected = cellCenter(supportAbs);
         BlockState expectedState = Blocks.OAK_BUTTON.defaultBlockState()
@@ -297,7 +299,7 @@ public final class PlacementNonFullBlockGameTests {
         // (5,0,4)-(11,6,12)/16: half extents (0.1875,0.1875,0.25), offset (0,-0.3125,0).
         // Anchor lift = 0.1875 + 0.3125 = 0.5; the 6px box sits on the support top. Vanilla
         // levers are noCollission: this is the visual shape LocalBox.of falls back to (issue 38
-        // switch-class exception), and the placement itself still collides.
+        // switch-class exception); physical collision queries now skip the placement.
         BlockHitResult hit = topFaceHit(supportAbs, 0.5, 0.5);
         PlacementPos expected = cellCenter(supportAbs);
         BlockState expectedState = Blocks.LEVER.defaultBlockState()
@@ -469,71 +471,167 @@ public final class PlacementNonFullBlockGameTests {
     }
 
     @GameTest(template = STRUCTURE, timeoutTicks = 100)
-    public static void empty_collision_torch_is_rejected_without_preview_or_record(GameTestHelper helper) {
-        Player player = GameTestPlayers.mock(helper, GameType.CREATIVE);
-        ItemStack torch = new ItemStack(Blocks.TORCH);
-        player.setItemInHand(InteractionHand.MAIN_HAND, torch);
+    public static void empty_collision_blocks_place_visual_only_records(GameTestHelper helper) {
+        Player player = GameTestPlayers.mock(helper, GameType.SURVIVAL);
         BlockPos supportAbs = helper.absolutePos(SUPPORT);
+        helper.setBlock(SUPPORT, Blocks.DIRT);
         BlockHitResult hit = topFaceHit(supportAbs, 0.5, 0.5);
-        PlacementPos center = cellCenter(supportAbs);
-        LevelChunk chunk = loadedChunk(helper, center);
-        int before = PlacementStorage.of(chunk).blockSnapshot().size();
-        // Fixture premise: the torch state resolves on the stone top (canSurvive passes), so a
-        // rejection below can only come from the empty-collision gate, not a null state.
-        BlockState torchState = Blocks.TORCH.getStateForPlacement(
-                new BlockPlaceContext(player, InteractionHand.MAIN_HAND, torch, hit));
-        helper.assertTrue(torchState != null, "the torch state must resolve on the stone support");
+        PlacementStorage storage = PlacementStorage.of(loadedChunk(helper, cellCenter(supportAbs)));
+        int before = storage.blockSnapshot().size();
 
-        // place(hit) and the ghost preview share resolveCandidate: an empty result here means
-        // no preview and no record (spec Q1: every placement has collision).
+        for (Block block : new Block[] {
+            Blocks.REDSTONE_WIRE, Blocks.OAK_SAPLING, Blocks.TORCH, Blocks.OAK_BUTTON, Blocks.LEVER
+        }) {
+            player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(block, 2));
+            Optional<Placement> placed = PlacementService.place(
+                    helper.getLevel(), player, InteractionHand.MAIN_HAND, hit, 0.0,
+                    PlacementTransform.IDENTITY, PlacementForm.BLOCK);
+
+            helper.assertTrue(placed.isPresent(), "empty-collision " + block + " must place");
+            BlockPlacement record = (BlockPlacement) placed.get();
+            helper.assertTrue(record.state().is(block), "wrong resolved state for " + block);
+            helper.assertTrue(
+                    !record.localBox().halfExtents().equals(Vec3.ZERO),
+                    block + " must retain a non-empty visual box");
+            assertVisualOnly(helper, player, record);
+            helper.assertTrue(
+                    player.getItemInHand(InteractionHand.MAIN_HAND).getCount() == 1,
+                    block + " must consume exactly one source item");
+            helper.assertTrue(
+                    storage.blockSnapshot().size() == before + 1,
+                    block + " must write exactly one placement record");
+            helper.assertTrue(storage.remove(record), "failed to reset the record for " + block);
+        }
+
+        helper.assertTrue(storage.blockSnapshot().size() == before, "record reset changed storage size");
+        helper.assertBlockPresent(Blocks.DIRT, SUPPORT);
+        helper.assertBlockPresent(Blocks.AIR, SUPPORT.above());
+        helper.succeed();
+    }
+
+    @GameTest(template = STRUCTURE, timeoutTicks = 100)
+    public static void invalid_original_support_rejects_without_consumption(GameTestHelper helper) {
+        Player player = GameTestPlayers.mock(helper, GameType.SURVIVAL);
+        player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Blocks.OAK_SAPLING, 2));
+        BlockPos supportAbs = helper.absolutePos(SUPPORT);
+        PlacementStorage storage = PlacementStorage.of(loadedChunk(helper, cellCenter(supportAbs)));
+        int before = storage.blockSnapshot().size();
+
         Optional<Placement> placed = PlacementService.place(
-                helper.getLevel(), player, InteractionHand.MAIN_HAND, hit, 0.0,
+                helper.getLevel(), player, InteractionHand.MAIN_HAND, topFaceHit(supportAbs, 0.5, 0.5), 0.0,
                 PlacementTransform.IDENTITY, PlacementForm.BLOCK);
 
-        helper.assertTrue(placed.isEmpty(), "the empty-collision torch must be rejected");
+        helper.assertTrue(placed.isEmpty(), "a sapling must not survive on stone");
+        helper.assertTrue(storage.blockSnapshot().size() == before, "rejected support wrote a record");
         helper.assertTrue(
-                PlacementStorage.of(chunk).blockSnapshot().size() == before,
-                "the rejected torch left a record");
-        helper.assertTrue(
-                recordsAt(PlacementStorage.of(chunk).blockSnapshot(), center).isEmpty(),
-                "the rejected torch left a record at the target center");
+                player.getItemInHand(InteractionHand.MAIN_HAND).getCount() == 2,
+                "rejected support consumed the source");
         helper.assertBlockPresent(Blocks.STONE, SUPPORT);
         helper.assertBlockPresent(Blocks.AIR, SUPPORT.above());
         helper.succeed();
     }
 
     @GameTest(template = STRUCTURE, timeoutTicks = 100)
-    public static void empty_collision_flowers_are_rejected_without_preview_or_record(GameTestHelper helper) {
-        Player player = GameTestPlayers.mock(helper, GameType.CREATIVE);
+    public static void standing_and_wall_items_use_their_original_wall_states(GameTestHelper helper) {
+        Player player = GameTestPlayers.mock(helper, GameType.SURVIVAL);
         BlockPos supportAbs = helper.absolutePos(SUPPORT);
-        // Flowers survive on dirt, so the state resolves and the empty-collision gate is the
-        // only thing that can reject them (on stone they would already fail canSurvive).
-        helper.setBlock(SUPPORT, Blocks.DIRT);
-        BlockHitResult hit = topFaceHit(supportAbs, 0.5, 0.5);
-        PlacementPos center = cellCenter(supportAbs);
-        LevelChunk chunk = loadedChunk(helper, center);
-        int before = PlacementStorage.of(chunk).blockSnapshot().size();
+        BlockPos wall = SUPPORT.above().south();
+        helper.setBlock(wall, Blocks.STONE);
+        BlockHitResult hit = new BlockHitResult(
+                new Vec3(supportAbs.getX() + 0.5, supportAbs.getY() + 1.5, supportAbs.getZ() + 1.0),
+                Direction.NORTH, helper.absolutePos(wall), false);
+        PlacementStorage storage = PlacementStorage.of(loadedChunk(helper, cellCenter(supportAbs)));
+        int before = storage.blockSnapshot().size();
 
-        for (Block flower : new Block[] {Blocks.POPPY, Blocks.SHORT_GRASS}) {
-            ItemStack stack = new ItemStack(flower);
-            player.setItemInHand(InteractionHand.MAIN_HAND, stack);
-            BlockState state = flower.getStateForPlacement(
-                    new BlockPlaceContext(player, InteractionHand.MAIN_HAND, stack, hit));
-            helper.assertTrue(state != null, flower + " must resolve on the dirt support");
+        for (Block block : new Block[] {Blocks.TORCH, Blocks.VINE}) {
+            player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(block, 2));
             Optional<Placement> placed = PlacementService.place(
                     helper.getLevel(), player, InteractionHand.MAIN_HAND, hit, 0.0,
                     PlacementTransform.IDENTITY, PlacementForm.BLOCK);
-            helper.assertTrue(placed.isEmpty(), "the empty-collision " + flower + " must be rejected");
+
+            helper.assertTrue(placed.isPresent(), block + " must resolve against the wall");
+            BlockPlacement record = (BlockPlacement) placed.get();
+            helper.assertTrue(
+                    record.state().is(block == Blocks.TORCH ? Blocks.WALL_TORCH : Blocks.VINE),
+                    block + " did not use its original wall state: " + record.state());
+            assertVisualOnly(helper, player, record);
+            helper.assertTrue(storage.remove(record), "failed to reset wall record for " + block);
         }
 
-        helper.assertTrue(
-                PlacementStorage.of(chunk).blockSnapshot().size() == before,
-                "a rejected flower left a record");
-        helper.assertTrue(
-                recordsAt(PlacementStorage.of(chunk).blockSnapshot(), center).isEmpty(),
-                "a rejected flower left a record at the target center");
-        helper.assertBlockPresent(Blocks.DIRT, SUPPORT);
+        helper.assertTrue(storage.blockSnapshot().size() == before, "wall records changed storage size");
+        helper.assertBlockPresent(Blocks.STONE, wall);
         helper.assertBlockPresent(Blocks.AIR, SUPPORT.above());
+        helper.succeed();
+    }
+
+    @GameTest(template = STRUCTURE, timeoutTicks = 100)
+    public static void coral_plants_and_fans_resolve_in_water_without_world_writes(GameTestHelper helper) {
+        Player player = GameTestPlayers.mock(helper, GameType.SURVIVAL);
+        BlockPos supportAbs = helper.absolutePos(SUPPORT);
+        helper.setBlock(SUPPORT, Blocks.DIRT);
+        helper.setBlock(SUPPORT.above(), Blocks.WATER);
+        BlockHitResult hit = topFaceHit(supportAbs, 0.5, 0.5);
+        PlacementStorage storage = PlacementStorage.of(loadedChunk(helper, cellCenter(supportAbs)));
+        int before = storage.blockSnapshot().size();
+
+        for (Block block : new Block[] {Blocks.FIRE_CORAL, Blocks.FIRE_CORAL_FAN}) {
+            player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(block, 2));
+            Optional<Placement> placed = PlacementService.place(
+                    helper.getLevel(), player, InteractionHand.MAIN_HAND, hit, 0.0,
+                    PlacementTransform.IDENTITY, PlacementForm.BLOCK);
+
+            helper.assertTrue(placed.isPresent(), block + " must resolve in its vanilla water context");
+            BlockPlacement record = (BlockPlacement) placed.get();
+            helper.assertTrue(record.state().is(block), "wrong coral state for " + block);
+            helper.assertTrue(
+                    record.state().getValue(BlockStateProperties.WATERLOGGED),
+                    block + " must retain its waterlogged state");
+            assertVisualOnly(helper, player, record);
+            helper.assertTrue(storage.remove(record), "failed to reset coral record for " + block);
+        }
+
+        helper.assertTrue(storage.blockSnapshot().size() == before, "coral records changed storage size");
+        helper.assertBlockPresent(Blocks.DIRT, SUPPORT);
+        helper.assertBlockPresent(Blocks.WATER, SUPPORT.above());
+        helper.succeed();
+    }
+
+    @GameTest(template = STRUCTURE, timeoutTicks = 100)
+    public static void double_high_plant_derives_upper_and_keeps_vanilla_upper_rejection(GameTestHelper helper) {
+        Player player = GameTestPlayers.mock(helper, GameType.SURVIVAL);
+        BlockPos supportAbs = helper.absolutePos(SUPPORT);
+        helper.setBlock(SUPPORT, Blocks.DIRT);
+        helper.setBlock(SUPPORT.above().above(), Blocks.AIR);
+        BlockHitResult hit = topFaceHit(supportAbs, 0.5, 0.5);
+        PlacementStorage storage = PlacementStorage.of(loadedChunk(helper, cellCenter(supportAbs)));
+        int before = storage.blockSnapshot().size();
+        player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Blocks.TALL_GRASS, 2));
+
+        Optional<Placement> placed = PlacementService.place(
+                helper.getLevel(), player, InteractionHand.MAIN_HAND, hit, 0.0,
+                PlacementTransform.IDENTITY, PlacementForm.BLOCK);
+
+        helper.assertTrue(placed.isPresent(), "tall grass must place with a replaceable upper cell");
+        BlockPlacement record = (BlockPlacement) placed.get();
+        PlacementShape.SecondPart second = PlacementShape.secondPart(record.state());
+        helper.assertTrue(second != null, "tall grass did not derive an upper part");
+        helper.assertTrue(
+                second.state().getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.UPPER,
+                "derived tall plant part is not UPPER");
+        assertVisualOnly(helper, player, record);
+        helper.assertBlockPresent(Blocks.AIR, SUPPORT.above());
+        helper.assertBlockPresent(Blocks.AIR, SUPPORT.above().above());
+        helper.assertTrue(storage.remove(record), "failed to reset tall grass record");
+
+        helper.setBlock(SUPPORT.above().above(), Blocks.STONE);
+        Optional<Placement> rejected = PlacementService.place(
+                helper.getLevel(), player, InteractionHand.MAIN_HAND, hit, 0.0,
+                PlacementTransform.IDENTITY, PlacementForm.BLOCK);
+        helper.assertTrue(rejected.isEmpty(), "a solid upper cell must reject the original tall plant");
+        helper.assertTrue(storage.blockSnapshot().size() == before, "upper rejection wrote a record");
+        helper.assertTrue(
+                player.getItemInHand(InteractionHand.MAIN_HAND).getCount() == 1,
+                "upper rejection must not consume the remaining source");
         helper.succeed();
     }
 
@@ -651,6 +749,34 @@ public final class PlacementNonFullBlockGameTests {
                             + ((BlockPlacement) decoded.placement()).state());
         }
         helper.succeed();
+    }
+
+    private static void assertVisualOnly(GameTestHelper helper, Player player, Placement placement) {
+        PlacementShape shape = PlacementShape.of(placement);
+        AABB bounds = shape.bounds();
+        Vec3 center = bounds.getCenter();
+        helper.assertTrue(
+                PlacementCollisions.shapes(helper.getLevel(), bounds, false, null).isEmpty(),
+                "empty-collision placement contributed a physical shape");
+        helper.assertTrue(helper.getLevel().noCollision(bounds), "vanilla physics collided with the visual-only box");
+
+        ClipContext clip = new ClipContext(
+                center.add(0.0, 2.0, 0.0), center.subtract(0.0, 2.0, 0.0),
+                ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player);
+        helper.assertTrue(
+                PlacementCollisions.clip(helper.getLevel(), clip, null) == null,
+                "COLLIDER ray struck an empty-collision placement");
+
+        Vec3 originalPosition = player.position();
+        float originalYRot = player.getYRot();
+        float originalXRot = player.getXRot();
+        player.moveTo(center.x, center.y + 0.5, center.z, 0.0F, 90.0F);
+        BlockHitResult miss = BlockHitResult.miss(player.getEyePosition(), Direction.UP, BlockPos.ZERO);
+        Optional<PlacementTargeting.Target> picked = PlacementTargeting.pick(helper.getLevel(), player, miss);
+        player.moveTo(originalPosition.x, originalPosition.y, originalPosition.z, originalYRot, originalXRot);
+        helper.assertTrue(
+                picked.isPresent() && picked.get().placement().equals(placement),
+                "visual-only placement must remain targetable through its exact OBB");
     }
 
     private static void assertBounds(

@@ -10,9 +10,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.BedBlock;
-import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BedPart;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -30,9 +30,10 @@ import org.joml.Quaternionf;
  * <p>The box is a {@link LocalBox}: per-axis half extents plus a local center offset around
  * the placement's anchor center. The transform scales both, then rotates them; every formula
  * below consumes that oriented box. {@link LocalBox#of(BlockState)} derives the box from the
- * placement state's collision shape (issue 37), falling back to the visual shape for the
- * noCollission switch components (issue 38); the unit cube ({@link LocalBox#UNIT_CUBE}) is the
- * full-block case.
+ * placement state's collision shape (issue 37), falling back to the visual shape whenever that
+ * collision shape is empty; {@link #hasCollision(BlockState)} separately determines whether the
+ * placement participates in physical collision queries. The unit cube ({@link LocalBox#UNIT_CUBE})
+ * is the full-block case.
  *
  * <ul>
  *   <li>{@link #clip}, {@link #placeAgainst}, {@link #intersects} and the outline are the
@@ -79,14 +80,17 @@ public final class PlacementShape {
 
     /**
      * The derived second part of a two-part block state, or null for every single-part state.
-     * A LOWER door derives its UPPER half one block up, keeping FACING/OPEN/HINGE so an OPEN
-     * toggle flows into the derived half; a FOOT bed derives its HEAD one block along FACING.
-     * Door UPPER and bed HEAD themselves derive nothing: the anchor is always the lower/foot cell.
+     * Every LOWER {@code DOUBLE_BLOCK_HALF} derives its UPPER half one block up, preserving all
+     * other properties; a FOOT bed derives its HEAD one block along FACING. UPPER and HEAD
+     * themselves derive nothing: the anchor is always the lower/foot cell.
      */
     @Nullable
     public static SecondPart secondPart(BlockState state) {
-        if (state.getBlock() instanceof DoorBlock && state.getValue(DoorBlock.HALF) == DoubleBlockHalf.LOWER) {
-            return new SecondPart(state.setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER), new Vec3(0.0, 1.0, 0.0));
+        if (state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)
+                && state.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.LOWER) {
+            return new SecondPart(
+                    state.setValue(BlockStateProperties.DOUBLE_BLOCK_HALF, DoubleBlockHalf.UPPER),
+                    new Vec3(0.0, 1.0, 0.0));
         }
         if (state.getBlock() instanceof BedBlock && state.getValue(BedBlock.PART) == BedPart.FOOT) {
             return new SecondPart(
@@ -94,6 +98,16 @@ public final class PlacementShape {
                     Vec3.atLowerCornerOf(state.getValue(BedBlock.FACING).getNormal()));
         }
         return null;
+    }
+
+    /** Whether the primary state or its derived second part contributes vanilla collision. */
+    static boolean hasCollision(BlockState state) {
+        if (!state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty()) {
+            return true;
+        }
+        SecondPart second = secondPart(state);
+        return second != null
+                && !second.state().getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty();
     }
 
     /**
@@ -113,12 +127,11 @@ public final class PlacementShape {
          * slab half extents (0.5, 0.25, 0.5) with offset (0, -0.25, 0), a top slab the mirrored
          * offset.
          *
-         * <p>Issue 38: vanilla switch-class components (button/lever, spec Q14/Q22) are
-         * noCollission, so their collision shape is empty; their visual shape supplies the box
-         * instead and the placement still collides (spec Q1). The placement gate decides which
-         * empty-collision states may reach this fallback.
+         * <p>When vanilla collision is empty, the visual shape supplies the box for targeting,
+         * outlines and rendering. This never creates physical collision:
+         * {@link PlacementCollisions} checks {@link #hasCollision(BlockState)} before voxelizing.
          *
-         * <p>Two-part blocks (LOWER door, FOOT bed) union the derived second part's shape,
+         * <p>Two-part blocks (LOWER double-half, FOOT bed) union the derived second part's shape,
          * translated by its whole-block offset, into the same bounding box; the anchor stays
          * the lower/foot cell center. Single-part states keep the exact path above.
          */

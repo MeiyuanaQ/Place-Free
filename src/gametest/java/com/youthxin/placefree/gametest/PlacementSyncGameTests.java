@@ -347,9 +347,9 @@ public final class PlacementSyncGameTests {
         helper.startSequence()
                 .thenIdle(2)
                 .thenExecute(() -> {
-                    // Item-source mismatch: a non-MODEL-render block never places. Non-BlockItems
-                    // are accepted as item placements since issue 13.
-                    a.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Blocks.CHEST));
+                    // Vanilla survival rule: a sapling cannot survive on the stone support.
+                    // Entity-backed blocks such as chests are admitted by the snapshot slice.
+                    a.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Blocks.OAK_SAPLING));
                     assertRejectedPlacement(helper, level, a, aConn, bConn, chunk, center);
 
                     // Ray/reach mismatch: from out of reach the server re-pick returns MISS.

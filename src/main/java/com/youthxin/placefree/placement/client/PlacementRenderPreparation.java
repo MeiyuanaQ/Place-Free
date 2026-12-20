@@ -44,12 +44,14 @@ public interface PlacementRenderPreparation {
      * one combined model. Single-part blocks keep the dispatcher's model.
      */
     static BakedModel modelFor(BlockPlacement block, BlockRenderDispatcher dispatcher) {
-        BakedModel base = dispatcher.getBlockModel(block.state());
+        BakedModel base = PlacementEntityModels.modelFor(
+                block, block.state(), dispatcher.getBlockModel(block.state()));
         PlacementShape.SecondPart second = PlacementShape.secondPart(block.state());
         if (second == null) {
             return base;
         }
-        BakedModel secondModel = dispatcher.getBlockModel(second.state());
+        BakedModel secondModel = PlacementEntityModels.modelFor(
+                block, second.state(), dispatcher.getBlockModel(second.state()));
         return new BakedModelWrapper<>(base) {
             @Override
             public List<BakedQuad> getQuads(

@@ -21,5 +21,14 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
+      - name: Check text invariants
+        run: python3 scripts/check_text.py
+
+      - name: Check workflow contract
+        run: python3 scripts/check_workflow_contract.py
+
       - name: Build with Gradle
         run: ./gradlew build
+
+      - name: Run headless GameTest
+        run: python3 scripts/ai_test.py gametest

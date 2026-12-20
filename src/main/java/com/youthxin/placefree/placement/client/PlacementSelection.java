@@ -314,7 +314,7 @@ public final class PlacementSelection {
         PlacementTransform transform = new PlacementTransform(
                 PlacementRotation.fromQuaternion(visual.rotation()), visual.scale());
         if (resolved instanceof BlockPlacement block) {
-            return new BlockPlacement(POSE.center(), block.state(), transform, block.rememberOutline());
+            return block.withPose(POSE.center(), transform);
         }
         ItemPlacement item = (ItemPlacement) resolved;
         return new ItemPlacement(

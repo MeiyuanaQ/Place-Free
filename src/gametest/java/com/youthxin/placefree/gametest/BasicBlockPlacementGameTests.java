@@ -175,8 +175,10 @@ public final class BasicBlockPlacementGameTests {
     @GameTest(template = STRUCTURE, timeoutTicks = 100)
     public static void survival_failed_placement_does_not_consume(GameTestHelper helper) {
         Player player = GameTestPlayers.mock(helper, GameType.SURVIVAL);
-        // A chest renders as an entity (non-MODEL): the shared candidate path rejects it.
-        player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Blocks.CHEST, 3));
+        // Issue 14 trust boundary: a BLOCK request is only legal while holding a BlockItem.
+        // An apple is not a BlockItem, so the forged BLOCK form is rejected regardless of render
+        // shape (slice two admits entity-block visuals such as chests through the same path).
+        player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.APPLE, 3));
         BlockPos supportAbs = helper.absolutePos(SUPPORT);
         LevelChunk chunk = loadedChunk(helper, handComputedCenter(supportAbs));
         int before = PlacementStorage.of(chunk).blockSnapshot().size();
@@ -186,13 +188,13 @@ public final class BasicBlockPlacementGameTests {
                 topFaceHit(supportAbs, HIT_X_FRACTION, HIT_Z_FRACTION), 0.0,
                 PlacementTransform.IDENTITY, PlacementForm.BLOCK);
 
-        helper.assertTrue(placed.isEmpty(), "a non-MODEL block must be rejected in survival");
+        helper.assertTrue(placed.isEmpty(), "a BLOCK request for a non-BlockItem must be rejected in survival");
         helper.assertTrue(
                 PlacementStorage.of(chunk).blockSnapshot().size() == before,
                 "a rejected placement must not write storage");
         ItemStack held = player.getItemInHand(InteractionHand.MAIN_HAND);
         helper.assertTrue(
-                held.is(Blocks.CHEST.asItem()) && held.getCount() == 3,
+                held.is(Items.APPLE) && held.getCount() == 3,
                 "a rejected placement must not consume the held stack");
         helper.succeed();
     }

@@ -22,6 +22,7 @@ import com.youthxin.placefree.placement.client.PlacementKeyMappings;
 import com.youthxin.placefree.placement.client.PlacementOutlineRenderer;
 import com.youthxin.placefree.placement.client.PlacementCrackRenderer;
 import com.youthxin.placefree.placement.client.PlacementDynamicRenderer;
+import com.youthxin.placefree.placement.client.PlacementEntityModels;
 import com.youthxin.placefree.placement.client.PlacementGizmoRenderer;
 import com.youthxin.placefree.placement.client.PlacementPreviewRenderer;
 import com.youthxin.placefree.placement.client.PlacementSectionRenderer;
@@ -60,8 +61,10 @@ public class placefreeClient {
         // file in sync, so the toggle survives restarts (spec Q24).
         modContainer.registerConfig(ModConfig.Type.CLIENT, PlacementClientConfig.spec());
         modBus.addListener(RegisterClientReloadListenersEvent.class, event ->
-                event.registerReloadListener((ResourceManagerReloadListener) resourceManager ->
-                        ItemModelEngine.clearModelCache()));
+                event.registerReloadListener((ResourceManagerReloadListener) resourceManager -> {
+                    ItemModelEngine.clearModelCache();
+                    PlacementEntityModels.clearCache();
+                }));
         NeoForge.EVENT_BUS.register(PlacementSectionRenderer.class);
         NeoForge.EVENT_BUS.register(PlacementOutlineRenderer.class);
         NeoForge.EVENT_BUS.register(PlacementCrackRenderer.class);
@@ -173,6 +176,7 @@ public class placefreeClient {
     @SubscribeEvent
     static void onLoggedOut(ClientPlayerNetworkEvent.LoggingOut event) {
         PlacementSelection.reset();
+        PlacementEntityModels.clearCache();
     }
 
     /**

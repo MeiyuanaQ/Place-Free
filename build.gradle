@@ -224,14 +224,11 @@ tasks.register('verifyMainJarIsolation') {
     }
 }
 
-def controllerTestsScript = layout.projectDirectory.file('scripts/run_controller_tests.py').asFile
 tasks.register('testAiTestController', Exec) {
     group = 'verification'
-    description = 'Runs the headless GameTest controller boundary tests.'
+    description = 'Runs the public controller and workflow-contract tests.'
     workingDir = rootDir
-    commandLine 'python3', 'scripts/run_controller_tests.py'
-    // The public source distribution omits scripts/; skip there, run in the full development checkout.
-    onlyIf { controllerTestsScript.exists() }
+    commandLine 'python3', '-m', 'unittest', 'scripts.test_ai_test', 'scripts.test_check_text', 'scripts.test_workflow_contract', '-v'
 }
 
 tasks.named('test') {

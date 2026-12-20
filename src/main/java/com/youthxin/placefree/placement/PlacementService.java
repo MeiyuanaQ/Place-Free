@@ -1,5 +1,6 @@
 package com.youthxin.placefree.placement;
 
+import com.youthxin.placefree.mixin.BlockItemInvoker;
 import javax.annotation.Nullable;
 
 import java.util.HashMap;
@@ -7,6 +8,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
@@ -16,12 +18,8 @@ import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.BedBlock;
-import net.minecraft.world.level.block.ButtonBlock;
-import net.minecraft.world.level.block.LeverBlock;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -46,6 +44,12 @@ public final class PlacementService {
      * push/pull, but keeps a forged request from generating chunks at arbitrary distance.
      */
     private static final double MAX_DEPTH_OFFSET = 64.0;
+    private static final ThreadLocal<Boolean> IGNORE_PLACEMENT_ENTITY_OBSTRUCTION = new ThreadLocal<>();
+
+    /** True only while resolving a free-placement state through the item's own placement logic. */
+    public static boolean shouldIgnorePlacementEntityObstruction() {
+        return Boolean.TRUE.equals(IGNORE_PLACEMENT_ENTITY_OBSTRUCTION.get());
+    }
 
     private record BreakSession(BlockPlacement target, ItemStack startingTool, long startGameTime) {
     }
@@ -231,32 +235,42 @@ public final class PlacementService {
             return Optional.empty();
         }
         BlockPlaceContext context = new BlockPlaceContext(player, hand, stack, hit);
-        BlockState state = blockItem.getBlock().getStateForPlacement(context);
-        // Beds are entity-rendered but carry a real collision shape; they are the only
-        // entity-rendered block admitted to block-form placement. Every other non-MODEL block
-        // stays rejected.
+        context = blockItem.updatePlacementContext(context);
+        if (context == null) {
+            return Optional.empty();
+        }
+        Boolean previousObstructionPolicy = IGNORE_PLACEMENT_ENTITY_OBSTRUCTION.get();
+        IGNORE_PLACEMENT_ENTITY_OBSTRUCTION.set(Boolean.TRUE);
+        BlockState state;
+        try {
+            state = ((BlockItemInvoker) blockItem).placefree$getPlacementState(context);
+        } finally {
+            if (previousObstructionPolicy == null) {
+                IGNORE_PLACEMENT_ENTITY_OBSTRUCTION.remove();
+            } else {
+                IGNORE_PLACEMENT_ENTITY_OBSTRUCTION.set(previousObstructionPolicy);
+            }
+        }
+        // Non-MODEL visuals require a declared static family; arbitrary entity renderers are not
+        // admitted speculatively and never become a per-frame fallback.
         if (state == null
-                || (state.getRenderShape() != RenderShape.MODEL && !(state.getBlock() instanceof BedBlock))) {
+                || (state.getRenderShape() != RenderShape.MODEL
+                        && !PlacementEntityVisuals.supports(state))) {
             return Optional.empty();
         }
-        // Issue 38 phase policy (spec Q1: every placement has collision): empty-collision states
-        // (flowers/grass, torches) are rejected here, on the shared candidate path that also feeds
-        // the ghost preview, so no preview appears either. Switch-class components (Q14/Q22) are
-        // the exception: vanilla buttons/levers are noCollission, and LocalBox.of falls back to
-        // their visual shape so the placement still collides. Revisit the rejection when the Q1
-        // invariant is renegotiated.
-        if (!(blockItem.getBlock() instanceof ButtonBlock)
-                && !(blockItem.getBlock() instanceof LeverBlock)
-                && state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty()) {
-            return Optional.empty();
-        }
+        state = PlacementBlockEntities.applyItemState(state, stack);
+        CompoundTag blockEntityData =
+                PlacementBlockEntities.capture(level, player, context.getClickedPos(), state, stack);
+        // Empty vanilla collision is a physical property, not an admission failure. LocalBox
+        // retains the visual shape for targeting and rendering; PlacementCollisions skips the
+        // record before voxelization when neither the state nor its derived second part collides.
         // The scale is client-supplied: snap to the 0.05 storage grid and clamp to the block range,
         // applied to the server-computed surface (issues 11/12).
         PlacementTransform sanitized = new PlacementTransform(
                 rotation, PlacementTransform.sanitizeBlockScale(transform.scale()));
         PlacementPos center =
                 PlacementShape.placeAgainst(surface, sanitized, PlacementShape.LocalBox.of(state), offset);
-        return Optional.of(new BlockPlacement(center, state, sanitized, true));
+        return Optional.of(new BlockPlacement(center, state, sanitized, true, blockEntityData));
     }
 
     /**
@@ -345,12 +359,28 @@ public final class PlacementService {
             return Optional.empty();
         }
         ItemStack source = player.getMainHandItem();
-        Optional<Placement> restored = restoredRecord(outline, source);
+        Optional<Placement> restored = restoredRecord(level, player, outline, source);
         if (restored.isEmpty()) {
             return Optional.empty();
         }
         Placement record = restored.get();
         return PlacementCommit.restore(level, player, source, storage.get(), outline, record);
+    }
+
+    /**
+     * Server-authoritative restore: the pure match deliberately drops old block-entity content,
+     * then this path captures the actual consumed source against the remembered state and pose.
+     */
+    public static Optional<Placement> restoredRecord(
+            Level level, @Nullable Player player, PlacementOutline outline, ItemStack source) {
+        Optional<Placement> matched = restoredRecord(outline, source);
+        if (matched.isEmpty() || !(matched.orElseThrow() instanceof BlockPlacement block)) {
+            return matched;
+        }
+        CompoundTag blockEntityData = PlacementBlockEntities.capture(
+                level, player, block.center().blockPos(), block.state(), source);
+        return Optional.of(new BlockPlacement(
+                block.center(), block.state(), block.transform(), block.rememberOutline(), blockEntityData));
     }
 
     /**
@@ -360,6 +390,7 @@ public final class PlacementService {
      * the whole current source stack as its count (the outline content is normalized to one item;
      * the count only ever comes from the slot at restore time). The remembered marker is
      * inherited, so a restored placement leaves the same outline kind on its next removal.
+     * Block-entity content is deliberately absent; the server overload recaptures the new source.
      */
     public static Optional<Placement> restoredRecord(PlacementOutline outline, ItemStack source) {
         Placement content = outline.content();
@@ -644,7 +675,7 @@ public final class PlacementService {
                         : PlacementTransform.sanitizeItemScale(scale));
         PlacementPos center = payload.center();
         if (stored instanceof BlockPlacement block) {
-            return Optional.of(new BlockPlacement(center, block.state(), sanitized, stored.rememberOutline()));
+            return Optional.of(block.withPose(center, sanitized));
         }
         ItemPlacement item = (ItemPlacement) stored;
         return Optional.of(new ItemPlacement(

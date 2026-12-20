@@ -111,15 +111,19 @@ class PlacementInteractionTest {
     }
 
     @Test
-    void stateReplacementKeepsOriginTransformAndOutlineMarker() {
+    void stateReplacementKeepsOriginTransformOutlineMarkerAndSnapshot() {
         PlacementTransform transform = new PlacementTransform(new PlacementRotation(17.0F, 43.0F, 9.0F), 0.5F);
-        BlockPlacement original = new BlockPlacement(new PlacementPos(193, 4_097, -449), closedDoor, transform, true);
+        net.minecraft.nbt.CompoundTag snapshot = new net.minecraft.nbt.CompoundTag();
+        snapshot.putInt("Content", 37);
+        BlockPlacement original = new BlockPlacement(
+                new PlacementPos(193, 4_097, -449), closedDoor, transform, true, snapshot);
 
         BlockPlacement replaced = PlacementInteraction.replaceState(original, openDoor);
 
         assertEquals(original.center(), replaced.center());
         assertEquals(original.transform(), replaced.transform());
         assertTrue(replaced.rememberOutline());
+        assertEquals(snapshot, replaced.blockEntityData());
         assertSame(openDoor, replaced.state());
     }
 

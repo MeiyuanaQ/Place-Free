@@ -5,7 +5,9 @@
   "compatibilityLevel": "JAVA_21",
   "mixins": [
     "BlockCollisionsMixin",
+    "BlockItemInvoker",
     "ClipContextAccessor",
+    "EntityGetterMixin",
     "LevelMixin",
     "LevelTicksMixin",
     "ServerLevelMixin"

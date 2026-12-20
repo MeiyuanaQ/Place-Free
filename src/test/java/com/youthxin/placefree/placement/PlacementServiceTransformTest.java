@@ -117,6 +117,32 @@ class PlacementServiceTransformTest {
     }
 
     @Test
+    void blockTransformKeepsStoredSnapshotAndIgnoresWireContent() {
+        net.minecraft.nbt.CompoundTag storedContent = new net.minecraft.nbt.CompoundTag();
+        storedContent.putString("Source", "stored");
+        BlockPlacement stored = new BlockPlacement(
+                STORED_CENTER, Blocks.CHEST.defaultBlockState(), PlacementTransform.IDENTITY, true, storedContent);
+        net.minecraft.nbt.CompoundTag forgedContent = new net.minecraft.nbt.CompoundTag();
+        forgedContent.putString("Source", "wire");
+        BlockPlacement forged = new BlockPlacement(
+                STORED_CENTER, Blocks.CHEST.defaultBlockState(), PlacementTransform.IDENTITY, false, forgedContent);
+        PlacementPos target = new PlacementPos(STORED_CENTER.x() + UNIT, STORED_CENTER.y(), STORED_CENTER.z());
+        PlacementTransform pose = new PlacementTransform(new PlacementRotation(0.0F, 90.0F, 0.0F), 0.75F);
+
+        BlockPlacement rebuilt = (BlockPlacement) PlacementService.transformedRecord(
+                        stored, new PlacementTransformPayload(forged, target, pose))
+                .orElseThrow();
+
+        assertEquals(target, rebuilt.center());
+        assertEquals(pose, rebuilt.transform());
+        assertEquals(stored.state(), rebuilt.state());
+        assertTrue(rebuilt.rememberOutline());
+        assertEquals(storedContent, rebuilt.blockEntityData());
+        forgedContent.putString("Source", "mutated");
+        assertEquals(storedContent, rebuilt.blockEntityData());
+    }
+
+    @Test
     void nonFiniteRotationIsRejected() {
         for (PlacementRotation bad : new PlacementRotation[] {
                 new PlacementRotation(Float.NaN, 0.0F, 0.0F),

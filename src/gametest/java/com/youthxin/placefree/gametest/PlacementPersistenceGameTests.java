@@ -88,9 +88,7 @@ public final class PlacementPersistenceGameTests {
         LevelChunk chunk = loadedChunk(helper, furnaceCenter);
         BlockState furnaceState =
                 Blocks.FURNACE.defaultBlockState().setValue(FurnaceBlock.FACING, Direction.NORTH);
-        BlockPlacement furnace = new BlockPlacement(furnaceCenter, furnaceState, PlacementTransform.IDENTITY, true);
         BlockPlacement stone = new BlockPlacement(stoneCenter, Blocks.STONE.defaultBlockState(), PlacementTransform.IDENTITY, true);
-        List<BlockPlacement> expected = List.of(furnace, stone);
 
         chunk.setUnsaved(false);
         player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Blocks.FURNACE));
@@ -98,6 +96,8 @@ public final class PlacementPersistenceGameTests {
                 level, player, InteractionHand.MAIN_HAND, topFaceHit(supportAbs, 0.5, 0.5), 0.0,
                 PlacementTransform.IDENTITY, PlacementForm.BLOCK);
         helper.assertTrue(placedFurnace.isPresent(), "creative furnace placement was rejected");
+        BlockPlacement furnace = (BlockPlacement) placedFurnace.orElseThrow();
+        List<BlockPlacement> expected = List.of(furnace, stone);
         helper.assertTrue(chunk.isUnsaved(), "placement must mark the chunk unsaved");
 
         player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Blocks.STONE));

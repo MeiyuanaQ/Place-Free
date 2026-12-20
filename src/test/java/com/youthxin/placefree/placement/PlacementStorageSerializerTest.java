@@ -185,6 +185,49 @@ class PlacementStorageSerializerTest {
     }
 
     @Test
+    void blockEntitySnapshotsRoundtripAndLegacyEntriesDefaultToAbsent() {
+        CompoundTag snapshot = new CompoundTag();
+        snapshot.putString("CustomName", "kept");
+        CompoundTag nested = new CompoundTag();
+        nested.putInt("Amount", 7);
+        snapshot.put("Nested", nested);
+        PlacementTransform transform = new PlacementTransform(new PlacementRotation(15.0F, 30.0F, 45.0F), 0.75F);
+        BlockPlacement real = new BlockPlacement(
+                new PlacementPos(41, 65, -25), Blocks.CHEST.defaultBlockState(), transform, true, snapshot);
+        PlacementOutline remembered = new PlacementOutline(
+                new BlockPlacement(new PlacementPos(-44, 260, 12), Blocks.CHEST.defaultBlockState(), transform, false, snapshot),
+                true);
+        PlacementStorage storage = new PlacementStorage(chunk());
+        storage.add(real);
+        storage.addOutline(remembered);
+        PlacementStorageSerializer serializer = new PlacementStorageSerializer();
+
+        ListTag tags = serializer.write(storage, registries);
+
+        assertEquals(snapshot, tags.getCompound(0).getCompound("blockEntity"));
+        assertEquals(snapshot, tags.getCompound(1).getCompound("blockEntity"));
+        snapshot.putString("CustomName", "mutated after writing");
+        assertEquals("kept", tags.getCompound(0).getCompound("blockEntity").getString("CustomName"));
+        PlacementStorage loaded = serializer.read(chunk(), tags, registries);
+        assertEquals(List.of(real), loaded.placements());
+        assertEquals(List.of(remembered), loaded.outlines());
+        assertEquals(tags, serializer.write(loaded, registries));
+
+        CompoundTag legacy = new CompoundTag();
+        legacy.putInt("posVersion", 2);
+        legacy.putInt("x", 8);
+        legacy.putInt("y", 64);
+        legacy.putInt("z", 8);
+        legacy.put("state", NbtUtils.writeBlockState(Blocks.CHEST.defaultBlockState()));
+        ListTag legacyTags = new ListTag();
+        legacyTags.add(legacy);
+        PlacementStorage legacyStorage = serializer.read(chunk(), legacyTags, registries);
+        BlockPlacement legacyBlock = (BlockPlacement) legacyStorage.placements().getFirst();
+        assertNull(legacyBlock.blockEntityData());
+        assertFalse(serializer.write(legacyStorage, registries).getCompound(0).contains("blockEntity"));
+    }
+
+    @Test
     void rememberOutlineTrueRoundtripsThroughTags() {
         BlockPlacement block = new BlockPlacement(
                 new PlacementPos(8, 64, 8), Blocks.STONE.defaultBlockState(), PlacementTransform.IDENTITY, true);

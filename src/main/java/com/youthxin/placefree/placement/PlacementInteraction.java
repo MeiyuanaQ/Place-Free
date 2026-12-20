@@ -55,8 +55,7 @@ public final class PlacementInteraction {
     }
 
     static BlockPlacement replaceState(BlockPlacement target, BlockState state) {
-        return new BlockPlacement(
-                target.center(), state, target.transform(), target.rememberOutline());
+        return target.withState(state);
     }
 
     /** Null means no active capture; otherwise the value is the isolated setBlock result. */
