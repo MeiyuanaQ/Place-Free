@@ -1,5 +1,124 @@
 # Free placement
 
+**English** | [简体中文版位于底部 ↓](#中文版)
+
+**Free placement** is a Minecraft NeoForge 1.21.1 mod that frees blocks and items from the vanilla grid, letting you place them in the world with adjustable position, rotation, and overall scale. It works in both survival and creative mode and supports dedicated server synchronization.
+
+Placements come in two kinds: **block placements** and **item placements**. Both share the 3D adjustment handles and outline restoration mechanics, but differ in placement cost, retrieval, and interaction rules.
+
+## Quick start
+
+The default key bindings are used below; "Free placement" and "Toggle block/item form" can be rebound in the game's Controls settings.
+
+| Action | Default key |
+|---|---|
+| Enter free placement, showing the placement preview and nearby outlines | Hold Left Alt; release to exit |
+| Place the main-hand item | Alt + Right Click |
+| Toggle a BlockItem between block/item form | Alt + X while in free placement |
+| Select a placement, show/hide adjustment handles | Aim at a placement and Alt + Left Click |
+| Adjust position, rotation, or scale | Left-drag the corresponding handle; or scroll while hovering a handle |
+| Fine / coarse adjustment | Hold Sneak / Sprint |
+| Break a block placement or retrieve an item placement | Left Click, no Alt needed |
+| Retrieve one from an item placement | Right Click |
+| Refill items, or retrieve half | Sneak + Right Click |
+| Toggle a door, trapdoor, or fence gate placement | Right Click, no Alt needed |
+| Restore a placement from an outline | Hold a matching item and Alt + Right Click the outline |
+| Delete an outline | Alt + Sneak + Left Click the outline |
+
+BlockItems use **block form** by default; form toggles persist across client restarts. Non-BlockItems always use **item form**.
+
+## Block placements
+
+- In survival mode, each placement consumes one block item; after placing, you can precisely adjust position, rotation, and overall scale.
+- Left-click breaking follows the original block's hardness, tool, and drop rules, and creative mode breaks instantly. Broken placements can be re-placed from their outline.
+- Block placements do not perform real block functions by default. For example, crafting tables do not open the crafting UI, redstone components do not form redstone circuits, and containers do not act as interactive containers.
+- **Doors, trapdoors, and fence gates are exceptions**: while placed as block placements, they can still be toggled with Right Click.
+
+## Item placements
+
+Any item can be placed in the world as a model, including BlockItems switched to item form.
+
+- By default, the **entire actual stack size** in the current main-hand slot is placed; survival mode consumes those items. Newly placed item placements default to 0.5× overall scale.
+- The count is stored in the placement; the appearance is still a single item model and does not duplicate models with the count.
+- **Left Click** retrieves the item directly into your inventory; if the inventory can only hold part of it, the remainder stays in the original placement, and nothing is retrieved if there is no available space.
+- **Right Click** retrieves one.
+- **Sneak + Right Click** prioritizes refilling the placement with the held item if you are holding the same item and the placement is not full; otherwise it retrieves half the current count, rounded down, with at least one.
+
+So item placements work both as decoration and as precisely retrievable storage points distributed around the world.
+
+## Outlines: keep the position, restore anytime
+
+When an item placement is emptied or a block placement is broken, it leaves an **outline** at its final position. An outline records the placement's type, position, rotation, scale, and block state, but **not the item count**.
+
+Outlines persist and are shown only in free placement mode near your aim position. Hold a matching item and press **Alt + Right Click** to restore it with the recorded transform:
+
+- Item outlines use the **entire actual stack size** in the current main-hand slot.
+- Block outlines consume one matching block item.
+- The form recorded in the outline takes priority over the current block/item form toggle.
+
+This way you only need to adjust a placement precisely once, then can repeatedly take it away and put it back. When an outline is no longer needed, press **Alt + Sneak + Left Click** on it to delete it.
+
+## Adjustment handles and precision
+
+Aim at a placement and press **Alt + Left Click** to select it and show the 3D handles. The handles provide three-axis and planar movement, three-axis rotation, and uniform overall scaling; dragging shows a continuous preview, and committing snaps according to the steps in the table below. You can also scroll while hovering over a specific handle to adjust it step by step.
+
+| Adjustment | Normal | Sneak held | Sprint held |
+|---|---:|---:|---:|
+| Position | 1/16 block | 1/64 block | 1 block |
+| Rotation | 7.5° | 1° | 90° |
+| Overall scale | 0.25× | 0.05× | 0.25× |
+
+- Block placement scale range: **0.25–1.5×**.
+- Item placement scale range: **0.25–2.0×**.
+- When Sneak and Sprint are held together, Sneak's fine steps take priority.
+- While handles are shown, the selected placement is selection-protected; press **Alt + Left Click** again to hide the handles, after which it can be broken or retrieved normally.
+
+## Environment and multiplayer
+
+- Minecraft: **1.21.1**
+- NeoForge: **21.1.268 or newer**
+- Java: **21**
+- No other required dependencies.
+
+Install by placing the mod JAR in the `mods` directory. For dedicated server multiplayer, both client and server need the mod installed with matching mod versions. Placing, retrieving, breaking, and adjusting are validated by the server; placements and outlines are saved and synced with chunks.
+
+Free placement is not available in Adventure or Spectator mode.
+
+## Feedback and feature requests
+
+You can report issues or suggest features in the CurseForge project page comments, or submit an Issue on GitHub:
+
+- [GitHub Issues · MeiyuanaQ/Place-Free](https://github.com/MeiyuanaQ/Place-Free/issues)
+
+When reporting a problem, please include full reproduction steps, Minecraft and mod versions, and relevant logs or crash reports so it can be reproduced and fixed.
+
+## Building
+
+After installing Java 21, run in the project root:
+
+```bash
+./gradlew build
+```
+
+The build also runs unit tests; the mod JAR is in `build/libs/`. CI runs builds and tests on every push and Pull Request.
+
+## Development notes
+
+Kimi K3.1 Pro and Qwen4-Max were used to assist during development of this project.
+
+## License
+
+This project is licensed under MIT, see [LICENSE](LICENSE).
+
+- It includes a minimal subset derived from diegesis (MIT); the full license text is at `src/main/resources/META-INF/licenses/diegesis.txt` and is distributed with the release JAR.
+- NeoForged MDK template files retain their original license, see [TEMPLATE_LICENSE.txt](TEMPLATE_LICENSE.txt).
+
+---
+
+<a id="中文版"></a>
+
+# Free placement（中文版）
+
 **Free placement** 是一个 Minecraft NeoForge 1.21.1 自由放置模组：让方块与物品脱离原版网格，以可调整的位置、旋转和整体缩放放置在世界中。模组可在生存与创造模式使用，并支持专用服务器同步。
 
 放置物分为**方块放置物**与**物品放置物**。两者共用三维调整手柄和轮廓复原机制，但放置消耗、取回方式与交互规则不同。
