@@ -277,7 +277,7 @@ public final class PlacementService {
      * Item-form placements (spec Q24): non-BlockItems and BlockItems toggled to item form. The
      * whole current-slot stack becomes the placement count, never gathered from other slots.
      * BlockItems use the default-state box, other items the 1/16 thin box (issue 45); the wider
-     * 0.5x-2x item scale range stays (Q3/Q5/Q8).
+     * 0.25x-2x item scale range stays (Q3/Q5/Q8).
      */
     private static Optional<Placement> resolveItem(
             Level level,

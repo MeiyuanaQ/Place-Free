@@ -1133,10 +1133,10 @@ class PlacementSelectionTest {
         assertEquals(0.6F, PlacementSelection.view().preview().transform().scale(), 1.0E-6F,
                 "sneak does not select a different visual scale");
         this.scaleTick(this.blockA, 20, true, 1200L);
-        assertEquals(1.0F, PlacementSelection.view().preview().transform().scale(), 0.0F,
+        assertEquals(1.5F, PlacementSelection.view().preview().transform().scale(), 0.0F,
                 "the block range caps the free preview");
         this.scaleTick(this.blockA, 0.6, true, 1300L);
-        assertEquals(0.5F, PlacementSelection.view().preview().transform().scale(), 0.0F,
+        assertEquals(0.25F, PlacementSelection.view().preview().transform().scale(), 0.0F,
                 "the block range floors the free preview");
         assertTrue(this.sent.isEmpty(), "range clamps and later steps remain local");
 
@@ -1390,17 +1390,19 @@ class PlacementSelectionTest {
         assertTrue(wheel(scale, -1.0, true, false, 1000L));
         assertTrue(this.sent.isEmpty());
         assertTrue(wheel(scale, 1.0, true, false, 1010L));
-        assertEquals(0.55F, this.sent.get(0).transform().scale(), 0.0F);
+        assertEquals(0.30F, this.sent.get(0).transform().scale(), 0.0F);
     }
 
     @Test
     void hoverWheelConsumesScaleLimitsWithoutSendingTheUnchangedPose() {
-        selectA();
+        BlockPlacement maximum = new BlockPlacement(CENTER_A, this.blockA.state(),
+                new PlacementTransform(PlacementRotation.IDENTITY, PlacementTransform.BLOCK_MAX_SCALE));
+        assertTrue(pressAttack(true, false, maximum, null, EYE, EYE, DIR));
         Aim scale = aim(PlacementGizmo.Handle.SCALE_Z);
         assertTrue(wheel(scale, 1.0, 1000L), "block maximum still consumes wheel up");
         assertTrue(this.sent.isEmpty());
         assertTrue(wheel(scale, -1.0, 1010L));
-        assertEquals(1.0F - PlacementTransform.SCALE_STEP,
+        assertEquals(PlacementTransform.BLOCK_MAX_SCALE - PlacementTransform.SCALE_STEP,
                 this.sent.get(0).transform().scale(), 0.0F,
                 "the rejected boundary step left the previous value intact");
 
@@ -1611,8 +1613,8 @@ class PlacementSelectionTest {
         assertEquals(2.0F, PlacementSelection.view().preview().transform().scale(), 0.0F,
                 "the item range caps the free preview at 2");
         this.scaleTick(item, 0.5, true, 1200L);
-        assertEquals(0.5F, PlacementSelection.view().preview().transform().scale(), 0.0F,
-                "the item range floors the free preview at 0.5");
+        assertEquals(0.25F, PlacementSelection.view().preview().transform().scale(), 0.0F,
+                "the item range floors the free preview at 0.25");
         assertTrue(this.sent.isEmpty(), "item range changes send nothing before release");
 
         this.scaleTick(item, 4.5, false, 1300L);

@@ -20,10 +20,10 @@ public record PlacementTransform(PlacementRotation rotation, float scale) {
     /** Finest common authoritative grid, shared by both scale gestures. */
     private static final float STORAGE_SCALE_STEP = 0.05F;
     /** Spec Q5 block-placement range. */
-    public static final float BLOCK_MIN_SCALE = 0.5F;
-    public static final float BLOCK_MAX_SCALE = 1.0F;
+    public static final float BLOCK_MIN_SCALE = 0.25F;
+    public static final float BLOCK_MAX_SCALE = 1.5F;
     /** Spec Q5 item-placement range (issue 13). */
-    public static final float ITEM_MIN_SCALE = 0.5F;
+    public static final float ITEM_MIN_SCALE = 0.25F;
     public static final float ITEM_MAX_SCALE = 2.0F;
 
     public boolean isIdentity() {
@@ -66,12 +66,12 @@ public record PlacementTransform(PlacementRotation rotation, float scale) {
         return Math.max(minScale, Math.min(maxScale, snapped));
     }
 
-    /** Block placements: 0.5x-1x (issue 12). */
+    /** Block placements: 0.25x-1.5x. */
     public static float sanitizeBlockScale(float scale) {
         return sanitizeScale(scale, BLOCK_MIN_SCALE, BLOCK_MAX_SCALE);
     }
 
-    /** Item placements: 0.5x-2x (issue 13). */
+    /** Item placements: 0.25x-2x. */
     public static float sanitizeItemScale(float scale) {
         return sanitizeScale(scale, ITEM_MIN_SCALE, ITEM_MAX_SCALE);
     }

@@ -71,13 +71,13 @@ class PlacementServiceTransformTest {
                 new PlacementTransform(PlacementRotation.IDENTITY, 0.95F)).orElseThrow().transform().scale());
         assertEquals(2.0F, transform(storedItem(), STORED_CENTER,
                 new PlacementTransform(PlacementRotation.IDENTITY, 3.0F)).orElseThrow().transform().scale());
-        assertEquals(0.5F, transform(storedItem(), STORED_CENTER,
+        assertEquals(0.25F, transform(storedItem(), STORED_CENTER,
                 new PlacementTransform(PlacementRotation.IDENTITY, 0.1F)).orElseThrow().transform().scale());
         assertEquals(0.8F, transform(storedBlock(), STORED_CENTER,
                 new PlacementTransform(PlacementRotation.IDENTITY, 0.8F)).orElseThrow().transform().scale());
-        assertEquals(1.0F, transform(storedBlock(), STORED_CENTER,
+        assertEquals(1.5F, transform(storedBlock(), STORED_CENTER,
                 new PlacementTransform(PlacementRotation.IDENTITY, 3.0F)).orElseThrow().transform().scale());
-        assertEquals(0.5F, transform(storedBlock(), STORED_CENTER,
+        assertEquals(0.25F, transform(storedBlock(), STORED_CENTER,
                 new PlacementTransform(PlacementRotation.IDENTITY, 0.1F)).orElseThrow().transform().scale());
     }
 
