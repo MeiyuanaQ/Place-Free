@@ -482,7 +482,7 @@ class PlacementSelectionTest {
         PlacementSelection.tickCore(true, false, false, false, oppositeCamera, EYE, DIR,
                 this.blockA, false, REACH, 1000L);
         assertEquals(start, PlacementSelection.view().layout(oppositeCamera),
-                "crossing every quadrant and the ring clipping plane does not re-layout a drag");
+                "crossing every quadrant and the ring shading plane does not re-layout a drag");
 
         PlacementSelection.tickCore(false, false, false, false, oppositeCamera, EYE, DIR,
                 this.blockA, false, REACH, 1010L);
@@ -491,7 +491,7 @@ class PlacementSelectionTest {
                 PlacementSelection.view().layout(oppositeCamera);
         assertEquals(PlacementGizmo.viewLayout(oppositeCamera, WORLD_A), released);
         assertEquals(1, released.quadrant().z());
-        assertTrue(released.targetMinusCamera().z < 0, "the half-ring follows the released camera");
+        assertTrue(released.targetMinusCamera().z < 0, "the ring shading follows the released camera");
     }
 
     @Test

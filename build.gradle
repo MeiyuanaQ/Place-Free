@@ -308,6 +308,7 @@ repositories {
 dependencies {
     sodiumCompat "net.caffeinemc:sodium-neoforge:${sodiumCompatVersion}"
     compileOnly files(sodiumCompatJar).builtBy(extractSodiumCompat)
+    testImplementation files(sodiumCompatJar).builtBy(extractSodiumCompat)
 
     // Jade tooltip compat against the fixed 15.11.0 baseline: compile-only so it never enters the
     // published runtime dependencies; tests load the same artifact to exercise the isolated

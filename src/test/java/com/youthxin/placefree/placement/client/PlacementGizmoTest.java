@@ -4,9 +4,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.youthxin.placefree.placement.PlacementPos;
 import com.youthxin.placefree.placement.PlacementRotation;
 import com.youthxin.placefree.testsupport.NeoForgeTestBootstrap;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Quaternionf;
@@ -231,24 +236,97 @@ class PlacementGizmoTest {
     }
 
     @Test
-    void ringClipsCrossingSegmentsAtTheCameraCutoffPlane() {
+    void ringDrawsCompleteCircleWithDimBackAndSplitTransitions() {
         Vec3 targetMinusCamera = new Vec3(0, 0, -1);
-        // RING_X uses u=Y, v=Z. A camera on +Z keeps the +Z/front endpoint and rejects -Z.
-        double front = PlacementGizmo.ringPlaneDistance(0, 0, 0, 1, targetMinusCamera);
-        double back = PlacementGizmo.ringPlaneDistance(0, 0, 0, -1, targetMinusCamera);
-        assertTrue(PlacementGizmo.frontRingPoint(front));
-        assertFalse(PlacementGizmo.frontRingPoint(back));
+        for (boolean highlighted : new boolean[] {false, true}) {
+            List<double[]> positions = new ArrayList<>();
+            List<float[]> colors = new ArrayList<>();
+            PlacementGizmoRenderer.drawRing(
+                    new PoseStack(), recordingVertexConsumer(positions, colors), 0, 1.0,
+                    targetMinusCamera, 0.2F, 0.4F, 0.6F, highlighted);
 
-        double factor = PlacementGizmo.ringClipFactor(front, back);
-        double clippedV = 1 + (-1 - 1) * factor;
-        assertEquals(-PlacementGizmo.RING_CLIP_OFFSET, clippedV, EPS);
-        assertEquals(PlacementGizmo.RING_CLIP_OFFSET,
-                PlacementGizmo.ringPlaneDistance(0, 0, 0, clippedV, targetMinusCamera), EPS);
+            assertEquals(66, positions.size() / 2,
+                    "64 ring segments plus two shading transitions remain fully connected");
+            assertEquals(positions.size(), colors.size());
+            int frontSegments = 0;
+            int backSegments = 0;
+            for (int start = 0; start < positions.size(); start += 2) {
+                double[] startPoint = positions.get(start);
+                double[] endPoint = positions.get(start + 1);
+                double startDistance = PlacementGizmo.ringPlaneDistance(
+                        0, startPoint[0], startPoint[1], startPoint[2], targetMinusCamera);
+                double endDistance = PlacementGizmo.ringPlaneDistance(
+                        0, endPoint[0], endPoint[1], endPoint[2], targetMinusCamera);
+                boolean front = PlacementGizmo.frontRingPoint((startDistance + endDistance) * 0.5);
+                assertTrue(PlacementGizmo.frontRingPoint(startDistance) == front
+                                || Math.abs(startDistance - PlacementGizmo.RING_CLIP_OFFSET) <= 1.0E-6,
+                        "only a float-rounded transition endpoint may cross the shading plane");
+                assertTrue(PlacementGizmo.frontRingPoint(endDistance) == front
+                                || Math.abs(endDistance - PlacementGizmo.RING_CLIP_OFFSET) <= 1.0E-6,
+                        "a segment cannot blend front and back shading");
+                float brightness = front ? 1.0F : 0.45F;
+                float[] expected = {
+                    (highlighted ? 0.2F * 0.5F + 0.5F : 0.2F) * brightness,
+                    (highlighted ? 0.4F * 0.5F + 0.5F : 0.4F) * brightness,
+                    (highlighted ? 0.6F * 0.5F + 0.5F : 0.6F) * brightness,
+                    highlighted ? 1.0F : 0.85F
+                };
+                for (int vertex = start; vertex <= start + 1; vertex++) {
+                    for (int channel = 0; channel < 4; channel++) {
+                        assertEquals(expected[channel], colors.get(vertex)[channel], 1.0E-6F,
+                                "RGB darkens by 0.45 on the back while alpha stays fixed");
+                    }
+                }
+                double dx = endPoint[0] - startPoint[0];
+                double dy = endPoint[1] - startPoint[1];
+                double dz = endPoint[2] - startPoint[2];
+                assertTrue(dx * dx + dy * dy + dz * dz > 0.0,
+                        "shading transitions cannot emit zero-length lines");
+                if (start > 0) {
+                    double[] previousEnd = positions.get(start - 1);
+                    for (int axis = 0; axis < 3; axis++) {
+                        assertEquals(previousEnd[axis], startPoint[axis], EPS,
+                                "adjacent segments share their exact transition endpoint");
+                    }
+                }
+                if (front) {
+                    frontSegments++;
+                } else {
+                    backSegments++;
+                }
+            }
+            assertTrue(frontSegments > 0);
+            assertTrue(backSegments > 0);
+            double[] first = positions.getFirst();
+            double[] last = positions.getLast();
+            for (int axis = 0; axis < 3; axis++) {
+                assertEquals(first[axis], last[axis], EPS, "the ring closes after a full turn");
+            }
+        }
+    }
 
-        double reverseFactor = PlacementGizmo.ringClipFactor(back, front);
-        double reverseClippedV = -1 + (1 - -1) * reverseFactor;
-        assertEquals(-PlacementGizmo.RING_CLIP_OFFSET, reverseClippedV, EPS,
-                "entering and leaving the front half meet the same plane");
+    private static VertexConsumer recordingVertexConsumer(
+            List<double[]> positions, List<float[]> colors) {
+        return (VertexConsumer) Proxy.newProxyInstance(
+                VertexConsumer.class.getClassLoader(), new Class<?>[] {VertexConsumer.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("addVertex") && args != null && args.length == 4
+                            && args[0] instanceof PoseStack.Pose) {
+                        positions.add(new double[] {
+                            ((Number) args[1]).doubleValue(),
+                            ((Number) args[2]).doubleValue(),
+                            ((Number) args[3]).doubleValue()
+                        });
+                    } else if (method.getName().equals("setColor") && args != null && args.length == 4) {
+                        colors.add(new float[] {
+                            ((Number) args[0]).floatValue(),
+                            ((Number) args[1]).floatValue(),
+                            ((Number) args[2]).floatValue(),
+                            ((Number) args[3]).floatValue()
+                        });
+                    }
+                    return method.getReturnType().isInstance(proxy) ? proxy : null;
+                });
     }
 
     @Test

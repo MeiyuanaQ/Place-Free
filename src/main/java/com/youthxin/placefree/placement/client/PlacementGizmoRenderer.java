@@ -7,6 +7,7 @@ import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import java.util.OptionalDouble;
+import javax.annotation.Nullable;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderStateShard;
@@ -23,17 +24,20 @@ import org.joml.Matrix4fStack;
  * three axis-tip scale wire cubes, drawn camera-relative at the selection's preview center
  * with the same fixed world-size factor the hit test uses, so what draws is exactly what
  * clicks. Axes, plane quadrants and scale tips face the camera's signed world octant; rotation
- * rings draw only the camera-facing half, with crossing segments clipped at Axiom's 0.05 plane.
- * X red, Y green, Z blue, planes blend their two axes, center white; the hovered or
+ * rings are complete, with their back halves darkened and crossing segments split at Axiom's
+ * 0.05 plane. X red, Y green, Z blue, planes blend their two axes, center white; the hovered or
  * dragged handle brightens. A custom POSITION_COLOR_NORMAL/LINES render type keeps vanilla's
  * line shader and normals while drawing through blocks (no depth test, color-only write), so the
  * center and plane handles stay visible on block placements. Line width scales from 6px at a
- * 1920px physical window width, with a 6px minimum. Drawing after the level keeps shader packs'
- * line programs and composite passes from rewriting the gizmo; the event matrices are installed
- * explicitly because LevelRenderer has already popped its camera model-view by this stage.
+ * 1920px physical window width, with a 6px minimum. The AFTER_BLOCK_ENTITIES stage captures the
+ * frame. Shader packs restore that entity depth and draw at
+ * AFTER_LEVEL, after both Iris hand passes and the final pass; vanilla draws after GameRenderer's
+ * hand. The event matrices are installed explicitly because LevelRenderer has already popped its
+ * camera model-view by the deferred stages.
  */
 public final class PlacementGizmoRenderer {
     private static final float ALPHA = 0.85F;
+    private static final float BACK_RING_RGB = 0.45F;
     private static final float BASE_LINE_WIDTH = 6.0F;
     private static final float BASE_WINDOW_WIDTH = 1920.0F;
     private static final int RING_SEGMENTS = 64;
@@ -64,6 +68,9 @@ public final class PlacementGizmoRenderer {
                     .setWriteMaskState(RenderStateShard.COLOR_WRITE)
                     .setCullState(RenderStateShard.NO_CULL)
                     .createCompositeState(false));
+    @Nullable private static RenderLevelStageEvent pendingEvent;
+    @Nullable private static PlacementSelection.SelectionView pendingSelection;
+    private static boolean pendingShaderPack;
 
     private PlacementGizmoRenderer() {}
 
@@ -73,15 +80,50 @@ public final class PlacementGizmoRenderer {
 
     @SubscribeEvent
     public static void onRenderLevelStage(RenderLevelStageEvent event) {
-        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_LEVEL) {
+        if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_BLOCK_ENTITIES) {
+            captureFrame(event);
             return;
         }
+        if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_LEVEL && pendingShaderPack) {
+            ShaderPackDepth.restore();
+            drawAfterHand();
+        }
+    }
+
+    private static void captureFrame(RenderLevelStageEvent event) {
+        pendingEvent = null;
+        pendingSelection = null;
+        pendingShaderPack = false;
+        ShaderPackDepth.discard();
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.level == null || minecraft.player == null) {
             return;
         }
         PlacementSelection.SelectionView selection = PlacementSelection.view();
         if (!selection.gizmoVisible()) {
+            return;
+        }
+        pendingEvent = event;
+        pendingSelection = selection;
+        pendingShaderPack = ShaderPackDepth.packInUse();
+        if (pendingShaderPack) {
+            ShaderPackDepth.capture();
+        }
+    }
+
+    /** Draws after Iris's final pass or after the optional vanilla hand, whichever applies. */
+    public static void drawAfterHand() {
+        RenderLevelStageEvent event = pendingEvent;
+        PlacementSelection.SelectionView selection = pendingSelection;
+        pendingEvent = null;
+        pendingSelection = null;
+        pendingShaderPack = false;
+        ShaderPackDepth.discard();
+        if (event == null || selection == null) {
+            return;
+        }
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft.level == null || minecraft.player == null) {
             return;
         }
         Matrix4fStack modelView = RenderSystem.getModelViewStack();
@@ -202,8 +244,8 @@ public final class PlacementGizmoRenderer {
                 offset, signedInnerU, signedInnerV, red, green, blue, highlighted);
     }
 
-    /** The camera-facing half of a 64-segment ring, clipped exactly at the cutoff plane. */
-    private static void drawRing(
+    /** A complete 64-segment ring, split at the front/back shading boundary without gaps. */
+    static void drawRing(
             PoseStack pose, VertexConsumer buffer, int axis, double radius, Vec3 targetMinusCamera,
             float red, float green, float blue, boolean highlighted) {
         double prevU = radius;
@@ -214,30 +256,36 @@ public final class PlacementGizmoRenderer {
             double u = radius * Math.cos(angle);
             double v = radius * Math.sin(angle);
             double distance = PlacementGizmo.ringPlaneDistance(axis, 0, u, v, targetMinusCamera);
-            boolean prevVisible = PlacementGizmo.frontRingPoint(prevDistance);
-            boolean visible = PlacementGizmo.frontRingPoint(distance);
-            if (prevVisible || visible) {
-                double startU = prevU;
-                double startV = prevV;
-                double endU = u;
-                double endV = v;
-                if (prevVisible != visible) {
-                    double factor = PlacementGizmo.ringClipFactor(prevDistance, distance);
-                    if (prevVisible) {
-                        endU = prevU + (u - prevU) * factor;
-                        endV = prevV + (v - prevV) * factor;
-                    } else {
-                        startU = prevU + (u - prevU) * factor;
-                        startV = prevV + (v - prevV) * factor;
-                    }
+            boolean prevFront = PlacementGizmo.frontRingPoint(prevDistance);
+            boolean front = PlacementGizmo.frontRingPoint(distance);
+            if (prevFront == front) {
+                drawRingSegment(pose, buffer, axis, prevU, prevV, u, v,
+                        red, green, blue, prevFront, highlighted);
+            } else {
+                double factor = PlacementGizmo.ringClipFactor(prevDistance, distance);
+                double transitionU = prevU + (u - prevU) * factor;
+                double transitionV = prevV + (v - prevV) * factor;
+                if (factor > 0.0) {
+                    drawRingSegment(pose, buffer, axis, prevU, prevV, transitionU, transitionV,
+                            red, green, blue, prevFront, highlighted);
                 }
-                drawPlaneLine(pose, buffer, axis, 0, startU, startV, 0, endU, endV,
-                        red, green, blue, highlighted);
+                if (factor < 1.0) {
+                    drawRingSegment(pose, buffer, axis, transitionU, transitionV, u, v,
+                            red, green, blue, front, highlighted);
+                }
             }
             prevU = u;
             prevV = v;
             prevDistance = distance;
         }
+    }
+
+    private static void drawRingSegment(
+            PoseStack pose, VertexConsumer buffer, int axis,
+            double startU, double startV, double endU, double endV,
+            float red, float green, float blue, boolean front, boolean highlighted) {
+        drawPlaneLine(pose, buffer, axis, 0, startU, startV, 0, endU, endV,
+                red, green, blue, front ? 1.0F : BACK_RING_RGB, highlighted);
     }
 
     /** One wire cube as twelve edges; the active handle brightens toward white at full alpha. */
@@ -289,13 +337,21 @@ public final class PlacementGizmoRenderer {
             PoseStack pose, VertexConsumer buffer, int axis,
             double along1, double u1, double v1, double along2, double u2, double v2,
             float red, float green, float blue, boolean highlighted) {
+        drawPlaneLine(pose, buffer, axis, along1, u1, v1, along2, u2, v2,
+                red, green, blue, 1.0F, highlighted);
+    }
+
+    private static void drawPlaneLine(
+            PoseStack pose, VertexConsumer buffer, int axis,
+            double along1, double u1, double v1, double along2, double u2, double v2,
+            float red, float green, float blue, float brightness, boolean highlighted) {
         double x1 = axis == 0 ? along1 : (axis == 1 ? v1 : u1);
         double y1 = axis == 1 ? along1 : (axis == 0 ? u1 : v1);
         double z1 = axis == 2 ? along1 : (axis == 0 ? v1 : u1);
         double x2 = axis == 0 ? along2 : (axis == 1 ? v2 : u2);
         double y2 = axis == 1 ? along2 : (axis == 0 ? u2 : v2);
         double z2 = axis == 2 ? along2 : (axis == 0 ? v2 : u2);
-        drawLine(pose, buffer, x1, y1, z1, x2, y2, z2, red, green, blue, highlighted);
+        drawLine(pose, buffer, x1, y1, z1, x2, y2, z2, red, green, blue, brightness, highlighted);
     }
 
     /** One segment in vanilla's line format: position + color + normalized direction. */
@@ -303,9 +359,16 @@ public final class PlacementGizmoRenderer {
             PoseStack pose, VertexConsumer buffer,
             double x1, double y1, double z1, double x2, double y2, double z2,
             float red, float green, float blue, boolean highlighted) {
-        float r = highlighted ? red * 0.5F + 0.5F : red;
-        float g = highlighted ? green * 0.5F + 0.5F : green;
-        float b = highlighted ? blue * 0.5F + 0.5F : blue;
+        drawLine(pose, buffer, x1, y1, z1, x2, y2, z2, red, green, blue, 1.0F, highlighted);
+    }
+
+    private static void drawLine(
+            PoseStack pose, VertexConsumer buffer,
+            double x1, double y1, double z1, double x2, double y2, double z2,
+            float red, float green, float blue, float brightness, boolean highlighted) {
+        float r = (highlighted ? red * 0.5F + 0.5F : red) * brightness;
+        float g = (highlighted ? green * 0.5F + 0.5F : green) * brightness;
+        float b = (highlighted ? blue * 0.5F + 0.5F : blue) * brightness;
         float alpha = highlighted ? 1.0F : ALPHA;
         double dx = x2 - x1;
         double dy = y2 - y1;

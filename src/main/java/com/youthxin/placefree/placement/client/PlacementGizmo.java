@@ -85,7 +85,7 @@ public final class PlacementGizmo {
     /** Signed world-axis directions facing the camera, shared by hit testing and rendering. */
     record Quadrant(int x, int y, int z) {}
 
-    /** Camera-facing handle placement and half-ring orientation captured together. */
+    /** Camera-facing handle placement and ring shading orientation captured together. */
     record ViewLayout(Quadrant quadrant, Vec3 targetMinusCamera) {}
 
     /** Axiom GLOBAL axes face the camera's octant; equality chooses the negative direction. */
@@ -106,7 +106,7 @@ public final class PlacementGizmo {
         return new ViewLayout(quadrant(cameraPos, center), targetMinusCamera);
     }
 
-    /** Plane offset in Axiom's camera-half test; visible points lie strictly below it. */
+    /** Plane offset in Axiom's camera-half test; front points lie strictly below it. */
     static final double RING_CLIP_OFFSET = 0.05;
 
     /** Dot product of an axis-plane point with the normalized target-minus-camera vector. */
@@ -123,7 +123,7 @@ public final class PlacementGizmo {
         return planeDistance < RING_CLIP_OFFSET;
     }
 
-    /** Interpolation from the first endpoint to the camera-plane crossing on a visible crossing. */
+    /** Interpolation from the first endpoint to the front/back shading transition. */
     static double ringClipFactor(double startDistance, double endDistance) {
         return (RING_CLIP_OFFSET - startDistance) / (endDistance - startDistance);
     }
