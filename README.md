@@ -1,8 +1,8 @@
-# Free placement
+# Place it however you like
 
 **English** | [简体中文版位于底部 ↓](#中文版)
 
-**Free placement** is a Minecraft NeoForge 1.21.1 mod that frees blocks and items from the vanilla grid, letting you place them in the world with adjustable position, rotation, and overall scale. It works in both survival and creative mode and supports dedicated server synchronization.
+**Place it however you like** is a Minecraft NeoForge 1.21.1 mod that frees blocks and items from the vanilla grid, letting you place them in the world with adjustable position, rotation, and overall scale. It works in both survival and creative mode and supports dedicated server synchronization.
 
 Placements come in two kinds: **block placements** and **item placements**. Both share the 3D adjustment handles and outline restoration mechanics, but differ in placement cost, retrieval, and interaction rules.
 
@@ -92,16 +92,6 @@ You can report issues or suggest features in the CurseForge project page comment
 
 When reporting a problem, please include full reproduction steps, Minecraft and mod versions, and relevant logs or crash reports so it can be reproduced and fixed.
 
-## Building
-
-After installing Java 21, run in the project root:
-
-```bash
-./gradlew build
-```
-
-The build also runs unit tests; the mod JAR is in `build/libs/`. CI runs builds and tests on every push and Pull Request.
-
 ## Development notes
 
 Kimi K3.1 Pro and Qwen4-Max were used to assist during development of this project.
@@ -117,9 +107,9 @@ This project is licensed under MIT, see [LICENSE](LICENSE).
 
 <a id="中文版"></a>
 
-# Free placement（中文版）
+# Place it however you like（中文版）
 
-**Free placement** 是一个 Minecraft NeoForge 1.21.1 自由放置模组：让方块与物品脱离原版网格，以可调整的位置、旋转和整体缩放放置在世界中。模组可在生存与创造模式使用，并支持专用服务器同步。
+**Place it however you like** 是一个 Minecraft NeoForge 1.21.1 自由放置模组：让方块与物品脱离原版网格，以可调整的位置、旋转和整体缩放放置在世界中。模组可在生存与创造模式使用，并支持专用服务器同步。
 
 放置物分为**方块放置物**与**物品放置物**。两者共用三维调整手柄和轮廓复原机制，但放置消耗、取回方式与交互规则不同。
 
@@ -208,16 +198,6 @@ BlockItem 默认使用**方块形态**；形态切换会保留，并在重启客
 - [GitHub Issues · MeiyuanaQ/Place-Free](https://github.com/MeiyuanaQ/Place-Free/issues)
 
 反馈问题时，请尽量提供完整操作步骤、Minecraft 与模组版本，以及对应日志或崩溃报告，以便复现和修复。
-
-## 构建
-
-安装 Java 21 后，在项目根目录运行：
-
-```bash
-./gradlew build
-```
-
-构建会同时运行单元测试，模组 JAR 位于 `build/libs/`。CI 会在每次 push 和 Pull Request 时执行构建与测试。
 
 ## 开发说明
 
