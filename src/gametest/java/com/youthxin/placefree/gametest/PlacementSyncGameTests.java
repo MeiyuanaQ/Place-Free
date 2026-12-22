@@ -13,6 +13,7 @@ import com.youthxin.placefree.placement.PlacementService;
 import com.youthxin.placefree.placement.PlacementAttachments;
 import com.youthxin.placefree.placement.PlacementCodec;
 import com.youthxin.placefree.placement.PlacementOutline;
+import com.youthxin.placefree.placement.PlacementOutlineTargeting;
 import com.youthxin.placefree.placement.PlacementPos;
 import com.youthxin.placefree.placement.PlacementRotation;
 import com.youthxin.placefree.placement.PlacementShape;
@@ -27,11 +28,13 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.gametest.framework.GameTestSequence;
 import net.minecraft.network.Connection;
 import net.minecraft.network.ConnectionProtocol;
 import net.minecraft.network.PacketSendListener;
@@ -51,6 +54,8 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
@@ -60,6 +65,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CandleBlock;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.SeaPickleBlock;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -1616,6 +1622,515 @@ public final class PlacementSyncGameTests {
                     level.getServer().getPlayerList().remove(b);
                 })
                 .thenSucceed();
+    }
+
+    /**
+     * The outline-restore resource-conservation loop after native evolution (state-duplication
+     * defect): a double oak slab, four candles, four waterlogged sea pickles and a potted
+     * flowerpot each break with their real evolved vanilla loot, then a matched single-item
+     * restore must rebuild only the source item's fresh placement state — never the remembered
+     * DOUBLE/count/waterlogged state — consuming exactly one item, keeping the pose, removing
+     * the outline and syncing a full-layer snapshot. The repeated break drops only the restored
+     * single unit, closing the no-net-gain loop. The potted pot is a different Block than the
+     * empty pot item, so its restore must reject without consuming or touching the outline.
+     */
+    @GameTest(template = STRUCTURE, timeoutTicks = 200)
+    public static void native_evolved_outline_restore_conserves_resources(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos supportAbs = helper.absolutePos(SUPPORT);
+        // Same lid-height isolation as the merge tests: the placement cell sits above every
+        // batch bystander's box and the horizontal break/restore rays cross only air.
+        BlockPos lid = supportAbs.above().above();
+        PlacementPos center = aboveCenter(lid);
+        LevelChunk chunk = loadedChunk(helper, center);
+        PlacementStorage storage = PlacementStorage.of(chunk);
+        AABB dropArea = new AABB(center.blockPos());
+        clearDrops(level, dropArea);
+
+        CapturingConnection aConn = new CapturingConnection();
+        CapturingConnection bConn = new CapturingConnection();
+        ServerPlayer a = login(helper, aConn, profile(), supportAbs, 4.4);
+        a.setGameMode(GameType.SURVIVAL);
+        ServerPlayer b = loginBystander(helper, bConn, supportAbs);
+        RestoreArena arena = new RestoreArena(helper, level, a, aConn, bConn, chunk, center);
+
+        GameTestSequence sequence = helper.startSequence().thenIdle(2);
+        // Double oak slab: Rx(90) maps the horizontal world strike to local UP, so vanilla
+        // accepts one free placement plus one native merge as a bottom slab becoming DOUBLE.
+        PlacementTransform slabPose =
+                new PlacementTransform(new PlacementRotation(90.0F, 0.0F, 0.0F), 1.0F);
+        sequence = appendRestoreLoop(
+                arena,
+                sequence,
+                () -> {
+                    moveEye(a, supportAbs, 4.4);
+                    HitResult aim = a.pick(a.blockInteractionRange(), 1.0F, false);
+                    helper.assertTrue(
+                            aim instanceof BlockHitResult lidHit && lidHit.getBlockPos().equals(lid),
+                            "expected the downward aim to hit the arena lid, got " + aim);
+                    a.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.OAK_SLAB, 4));
+                    Optional<Placement> placed = PlacementService.place(
+                            level, a, InteractionHand.MAIN_HAND, 0.0, slabPose, PlacementForm.BLOCK);
+                    helper.assertTrue(placed.isPresent(), "the slab free placement was rejected");
+                    helper.assertTrue(
+                            placed.get().center().equals(center)
+                                    && ((BlockPlacement) placed.get()).state().getValue(SlabBlock.TYPE) == SlabType.BOTTOM,
+                            "the lid-top slab must place as a bottom slab at " + center + ", got " + placed.get());
+                    helper.assertTrue(
+                            a.getMainHandItem().getCount() == 3,
+                            "the survival slab free placement must consume exactly one slab");
+                    aimAt(a, PlacementShape.of(placed.get()).bounds().getCenter());
+                    BlockPlacement evolved = nativeMerge(helper, level, a, chunk, center);
+                    helper.assertTrue(
+                            evolved.state().getValue(SlabBlock.TYPE) == SlabType.DOUBLE
+                                    && evolved.center().equals(center)
+                                    && evolved.transform().equals(slabPose)
+                                    && evolved.rememberOutline(),
+                            "the native merge must evolve the slab to DOUBLE in place, got " + evolved);
+                    helper.assertTrue(
+                            a.getMainHandItem().getCount() == 2,
+                            "the survival slab merge must consume exactly one slab");
+                    return evolved;
+                },
+                new ItemStack(Items.DIAMOND_AXE),
+                false,
+                new ItemStack(Items.OAK_SLAB, 2),
+                2,
+                Blocks.OAK_SLAB.defaultBlockState());
+        // Four candles: one free placement plus three native merges evolve the count to four.
+        sequence = appendRestoreLoop(
+                arena,
+                sequence,
+                () -> {
+                    moveEye(a, supportAbs, 4.4);
+                    HitResult aim = a.pick(a.blockInteractionRange(), 1.0F, false);
+                    helper.assertTrue(
+                            aim instanceof BlockHitResult lidHit && lidHit.getBlockPos().equals(lid),
+                            "expected the downward aim to hit the arena lid, got " + aim);
+                    a.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.CANDLE, 10));
+                    Optional<Placement> placed = PlacementService.place(
+                            level, a, InteractionHand.MAIN_HAND, 0.0,
+                            PlacementTransform.IDENTITY, PlacementForm.BLOCK);
+                    helper.assertTrue(placed.isPresent(), "the candle free placement was rejected");
+                    helper.assertTrue(
+                            placed.get().center().equals(center)
+                                    && ((BlockPlacement) placed.get()).state().getValue(CandleBlock.CANDLES) == 1,
+                            "the free-placed candle must start at one at " + center + ", got " + placed.get());
+                    helper.assertTrue(
+                            a.getMainHandItem().getCount() == 9,
+                            "the survival candle free placement must consume exactly one candle");
+                    aimAt(a, PlacementShape.of(placed.get()).bounds().getCenter());
+                    BlockPlacement evolved = (BlockPlacement) placed.get();
+                    for (int candles = 2; candles <= 4; candles++) {
+                        evolved = nativeMerge(helper, level, a, chunk, center);
+                        helper.assertTrue(
+                                evolved.state().getValue(CandleBlock.CANDLES) == candles,
+                                "the native merge must stack the candle to " + candles
+                                        + ", got " + evolved.state().getValue(CandleBlock.CANDLES));
+                        helper.assertTrue(
+                                a.getMainHandItem().getCount() == 10 - candles,
+                                "the survival merge to " + candles + " must consume exactly one candle");
+                        aimAt(a, PlacementShape.of(evolved).bounds().getCenter());
+                    }
+                    helper.assertTrue(
+                            evolved.center().equals(center)
+                                    && evolved.transform().equals(PlacementTransform.IDENTITY)
+                                    && evolved.rememberOutline(),
+                            "the candle merges must preserve center, transform and the outline marker");
+                    return evolved;
+                },
+                ItemStack.EMPTY,
+                false,
+                new ItemStack(Items.CANDLE, 6),
+                4,
+                Blocks.CANDLE.defaultBlockState());
+        // Four waterlogged sea pickles: waterlogging cannot arise from a free placement above
+        // air, so seed the waterlogged single pickle the way the trapdoor fixture seeds its
+        // waterlogged state, then let native merges evolve the count. The rotated pose makes
+        // the restore's transform preservation a non-trivial assertion.
+        PlacementTransform picklePose =
+                new PlacementTransform(new PlacementRotation(0.0F, 45.0F, 0.0F), 1.0F);
+        sequence = appendRestoreLoop(
+                arena,
+                sequence,
+                () -> {
+                    BlockPlacement seed = new BlockPlacement(
+                            center,
+                            Blocks.SEA_PICKLE.defaultBlockState()
+                                    .setValue(SeaPickleBlock.PICKLES, 1)
+                                    .setValue(SeaPickleBlock.WATERLOGGED, true),
+                            picklePose,
+                            true);
+                    storage.add(seed);
+                    a.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.SEA_PICKLE, 5));
+                    aimAt(a, PlacementShape.of(seed).bounds().getCenter());
+                    BlockPlacement evolved = seed;
+                    for (int pickles = 2; pickles <= 4; pickles++) {
+                        evolved = nativeMerge(helper, level, a, chunk, center);
+                        helper.assertTrue(
+                                evolved.state().getValue(SeaPickleBlock.PICKLES) == pickles
+                                        && evolved.state().getValue(SeaPickleBlock.WATERLOGGED),
+                                "the native merge must stack to " + pickles
+                                        + " waterlogged pickles, got " + evolved.state());
+                        helper.assertTrue(
+                                a.getMainHandItem().getCount() == 5 - (pickles - 1),
+                                "the survival merge to " + pickles + " must consume exactly one sea pickle");
+                        aimAt(a, PlacementShape.of(evolved).bounds().getCenter());
+                    }
+                    helper.assertTrue(
+                            evolved.center().equals(center)
+                                    && evolved.transform().equals(picklePose)
+                                    && evolved.rememberOutline(),
+                            "the pickle merges must preserve center, the rotated pose and the outline marker");
+                    helper.assertTrue(
+                            level.getBlockState(center.blockPos()).isAir(),
+                            "the pickle merges must not materialize a grid block");
+                    return evolved;
+                },
+                ItemStack.EMPTY,
+                true,
+                new ItemStack(Items.SEA_PICKLE, 2),
+                4,
+                Blocks.SEA_PICKLE.defaultBlockState().setValue(SeaPickleBlock.WATERLOGGED, false));
+        // Potted flowerpot: pot and potted pot are different Blocks, so no held item can legally
+        // rebuild the potted outline — the restore must reject without consuming anything.
+        sequence.thenExecute(() -> {
+            BlockPlacement emptyPot = new BlockPlacement(
+                    center, Blocks.FLOWER_POT.defaultBlockState(), PlacementTransform.IDENTITY, true);
+            storage.add(emptyPot);
+            a.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.POPPY, 2));
+            aimAt(a, PlacementShape.of(emptyPot).bounds().getCenter());
+            BlockPlacement potted = nativeMerge(helper, level, a, chunk, center);
+            helper.assertTrue(
+                    potted.state().is(Blocks.POTTED_POPPY) && a.getMainHandItem().getCount() == 1,
+                    "the native insertion must pot the poppy and consume exactly one flower");
+            // Flower pots have zero hardness: survival START commits instantly and drops both parts.
+            a.setOnGround(true);
+            int aSnapshotsBefore = snapshotsFor(level, aConn, chunk.getPos()).size();
+            int bSnapshotsBefore = snapshotsFor(level, bConn, chunk.getPos()).size();
+            Optional<Placement> broken = PlacementService.startBreaking(level, a);
+            helper.assertTrue(
+                    broken.isPresent() && broken.get().equals(potted),
+                    "the zero-hardness potted pot must break instantly in survival, got " + broken);
+            assertBrokenBroadcast(helper, level, aConn, chunk, potted, aSnapshotsBefore);
+            assertBrokenBroadcast(helper, level, bConn, chunk, potted, bSnapshotsBefore);
+            helper.assertTrue(
+                    recordsAt(storage.blockSnapshot(), center).isEmpty()
+                            && outlinesAt(storage, center).equals(List.of(new PlacementOutline(potted, true))),
+                    "the potted break must leave the identical remembered potted outline");
+            helper.assertTrue(
+                    itemCount(level, dropArea, Items.FLOWER_POT) == 1
+                            && itemCount(level, dropArea, Items.POPPY) == 1
+                            && dropCount(level, dropArea) == 2,
+                    "the potted pot break must drop exactly its pot and its flower");
+            clearDrops(level, dropArea);
+
+            a.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.FLOWER_POT, 3));
+            aimAt(a, PlacementShape.of(potted).bounds().getCenter());
+            assertOutlineAim(helper, level, a, center, potted);
+            int aSnapshots = snapshotsFor(level, aConn, chunk.getPos()).size();
+            int bSnapshots = snapshotsFor(level, bConn, chunk.getPos()).size();
+            int aSounds = soundsAt(aConn, center).size();
+            int bSounds = soundsAt(bConn, center).size();
+            int aPlaced = placedFor(aConn, center).size();
+            int bPlaced = placedFor(bConn, center).size();
+            helper.assertTrue(
+                    PlacementService.restore(level, a, center).isEmpty(),
+                    "an empty flowerpot item is a different Block and must not rebuild the potted outline");
+            helper.assertTrue(
+                    a.getMainHandItem().getCount() == 3,
+                    "the rejected potted restore must not consume the held flowerpot");
+            helper.assertTrue(
+                    outlinesAt(storage, center).equals(List.of(new PlacementOutline(potted, true)))
+                            && recordsAt(storage.blockSnapshot(), center).isEmpty(),
+                    "the rejected restore must retain the identical remembered outline and place nothing");
+            helper.assertTrue(
+                    snapshotsFor(level, aConn, chunk.getPos()).size() == aSnapshots
+                            && snapshotsFor(level, bConn, chunk.getPos()).size() == bSnapshots
+                            && soundsAt(aConn, center).size() == aSounds
+                            && soundsAt(bConn, center).size() == bSounds
+                            && placedFor(aConn, center).size() == aPlaced
+                            && placedFor(bConn, center).size() == bPlaced,
+                    "the rejected restore must emit no snapshot, sound or record to any client");
+
+            a.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.POPPY, 1));
+            helper.assertTrue(
+                    PlacementService.restore(level, a, center).isEmpty()
+                            && a.getMainHandItem().getCount() == 1
+                            && outlinesAt(storage, center).equals(List.of(new PlacementOutline(potted, true))),
+                    "a flower alone must also be rejected without consuming or touching the outline");
+        })
+                .thenExecute(() -> {
+                    level.getServer().getPlayerList().remove(a);
+                    level.getServer().getPlayerList().remove(b);
+                })
+                .thenSucceed();
+    }
+
+    /** The shared lid arena the restore-conservation families run in, one after another. */
+    private record RestoreArena(
+            GameTestHelper helper,
+            ServerLevel level,
+            ServerPlayer actor,
+            CapturingConnection actorConn,
+            CapturingConnection bystanderConn,
+            LevelChunk chunk,
+            PlacementPos center) {
+        BlockPos origin() {
+            return center.blockPos();
+        }
+
+        PlacementStorage storage() {
+            return PlacementStorage.of(chunk);
+        }
+
+        AABB dropArea() {
+            return new AABB(origin());
+        }
+    }
+
+    /**
+     * Appends one family's conserved loop after its native evolution: the family's real survival
+     * break route (instant or tracked) dropping the evolved vanilla loot count, the matched
+     * single-item restore (source-derived fresh placement state, pose kept, exactly one consumed,
+     * outline removed, full-layer snapshot and place sound to every tracking client, no
+     * incremental payload), then a repeated break dropping only the restored single unit. Leaves
+     * the arena clean for the next family.
+     */
+    private static GameTestSequence appendRestoreLoop(
+            RestoreArena arena,
+            GameTestSequence sequence,
+            Supplier<BlockPlacement> evolve,
+            ItemStack breakTool,
+            boolean instantBreak,
+            ItemStack restoreSource,
+            int expectedEvolvedDrops,
+            BlockState expectedRestoredState) {
+        GameTestHelper helper = arena.helper();
+        ServerLevel level = arena.level();
+        ServerPlayer a = arena.actor();
+        PlacementPos center = arena.center();
+        BlockPos origin = arena.origin();
+        LevelChunk chunk = arena.chunk();
+        BlockPlacement[] evolvedHolder = new BlockPlacement[1];
+        BlockPlacement[] restoredHolder = new BlockPlacement[1];
+        int[] evolvedInstantSnapshots = new int[2];
+        int[] restoredInstantSnapshots = new int[2];
+        Item dropItem = expectedRestoredState.getBlock().asItem();
+        return sequence
+                .thenExecute(() -> {
+                    BlockPlacement evolved = evolve.get();
+                    evolvedHolder[0] = evolved;
+                    a.setItemInHand(InteractionHand.MAIN_HAND, breakTool.copy());
+                    aimAt(a, PlacementShape.of(evolved).bounds().getCenter());
+                    // Real players tick airborne; vanilla divides dig speed by five unless
+                    // grounded, so simulate the grounded fixture at both break reads.
+                    a.setOnGround(true);
+                    if (instantBreak) {
+                        evolvedInstantSnapshots[0] = snapshotsFor(level, arena.actorConn(), chunk.getPos()).size();
+                        evolvedInstantSnapshots[1] = snapshotsFor(level, arena.bystanderConn(), chunk.getPos()).size();
+                    }
+                    Optional<Placement> started = PlacementService.startBreaking(level, a);
+                    helper.assertTrue(
+                            instantBreak
+                                    ? started.filter(evolved::equals).isPresent()
+                                    : started.isEmpty(),
+                            "the evolved " + dropItem + " break must follow its "
+                                    + (instantBreak ? "instant" : "tracked") + " survival route, got " + started);
+                })
+                .thenIdle(instantBreak ? 1 : 20)
+                .thenExecute(() -> {
+                    BlockPlacement evolved = evolvedHolder[0];
+                    a.setOnGround(true);
+                    int aSnapshotsBefore = instantBreak
+                            ? evolvedInstantSnapshots[0]
+                            : snapshotsFor(level, arena.actorConn(), chunk.getPos()).size();
+                    int bSnapshotsBefore = instantBreak
+                            ? evolvedInstantSnapshots[1]
+                            : snapshotsFor(level, arena.bystanderConn(), chunk.getPos()).size();
+                    Optional<Placement> broken = instantBreak
+                            ? Optional.of(evolved)
+                            : PlacementService.stopBreaking(level, a);
+                    helper.assertTrue(
+                            broken.isPresent() && broken.get().equals(evolved),
+                            "the survival break must commit the evolved record at " + center + ", got " + broken);
+                    assertBrokenBroadcast(helper, level, arena.actorConn(), chunk, evolved, aSnapshotsBefore);
+                    assertBrokenBroadcast(helper, level, arena.bystanderConn(), chunk, evolved, bSnapshotsBefore);
+                    helper.assertTrue(
+                            recordsAt(arena.storage().blockSnapshot(), center).isEmpty(),
+                            "the evolved break must remove the record");
+                    helper.assertTrue(
+                            outlinesAt(arena.storage(), center).equals(List.of(new PlacementOutline(evolved, true))),
+                            "the evolved break must leave the identical remembered outline");
+                    helper.assertTrue(
+                            itemCount(level, arena.dropArea(), dropItem) == expectedEvolvedDrops
+                                    && dropCount(level, arena.dropArea()) == expectedEvolvedDrops,
+                            "the evolved break must drop exactly " + expectedEvolvedDrops + " " + dropItem
+                                    + " and nothing else, got " + dropCount(level, arena.dropArea()));
+                    clearDrops(level, arena.dropArea());
+
+                    a.setItemInHand(InteractionHand.MAIN_HAND, restoreSource.copy());
+                    aimAt(a, PlacementShape.of(evolved).bounds().getCenter());
+                    int aSnapshots = snapshotsFor(level, arena.actorConn(), chunk.getPos()).size();
+                    int bSnapshots = snapshotsFor(level, arena.bystanderConn(), chunk.getPos()).size();
+                    int aSounds = soundsAt(arena.actorConn(), center).size();
+                    int bSounds = soundsAt(arena.bystanderConn(), center).size();
+                    int aPlaced = placedFor(arena.actorConn(), center).size();
+                    int bPlaced = placedFor(arena.bystanderConn(), center).size();
+                    Optional<Placement> restored = PlacementService.restore(level, a, center);
+                    helper.assertTrue(
+                            restored.isPresent(),
+                            "the matched " + restoreSource.getItem() + " source must restore the outline at " + center);
+                    BlockPlacement record = (BlockPlacement) restored.get();
+                    restoredHolder[0] = record;
+                    helper.assertTrue(
+                            record.state().equals(expectedRestoredState),
+                            "one held item must rebuild its own fresh placement state, never the remembered evolved state, got "
+                                    + record.state());
+                    helper.assertTrue(
+                            record.center().equals(center)
+                                    && record.transform().equals(evolved.transform())
+                                    && record.rememberOutline(),
+                            "the restore must preserve center, transform and the remembered marker");
+                    helper.assertTrue(
+                            a.getMainHandItem().getCount() == restoreSource.getCount() - 1,
+                            "the restore must consume exactly one source item");
+                    helper.assertTrue(
+                            recordsAt(arena.storage().blockSnapshot(), center).equals(List.of(record))
+                                    && outlinesAt(arena.storage(), center).isEmpty(),
+                            "the restore must atomically swap the outline for the restored record");
+                    helper.assertTrue(
+                            snapshotsFor(level, arena.actorConn(), chunk.getPos()).size() == aSnapshots + 1
+                                    && snapshotsFor(level, arena.bystanderConn(), chunk.getPos()).size() == bSnapshots + 1,
+                            "the restore must resend one full-layer snapshot to every tracking client");
+                    helper.assertTrue(
+                            latestSnapshotRecords(level, arena.actorConn(), chunk.getPos(), center).equals(List.of(record))
+                                    && latestSnapshotRecords(level, arena.bystanderConn(), chunk.getPos(), center)
+                                            .equals(List.of(record)),
+                            "the restore snapshot must carry the authoritative restored record");
+                    helper.assertTrue(
+                            placedFor(arena.actorConn(), center).size() == aPlaced
+                                    && placedFor(arena.bystanderConn(), center).size() == bPlaced,
+                            "the restore must sync a snapshot, not an incremental place payload");
+                    List<ClientboundSoundPacket> aSoundsAfter = soundsAt(arena.actorConn(), center);
+                    List<ClientboundSoundPacket> bSoundsAfter = soundsAt(arena.bystanderConn(), center);
+                    helper.assertTrue(
+                            aSoundsAfter.size() == aSounds + 1 && bSoundsAfter.size() == bSounds + 1
+                                    && aSoundsAfter.get(aSoundsAfter.size() - 1).getSound().value()
+                                            == record.state().getSoundType(level, origin, a).getPlaceSound()
+                                    && bSoundsAfter.get(bSoundsAfter.size() - 1).getSound().value()
+                                            == record.state().getSoundType(level, origin, a).getPlaceSound(),
+                            "the restore must replay the restored block's place sound to every client exactly once");
+                    helper.assertTrue(
+                            level.getBlockState(origin).isAir(),
+                            "the restore must not materialize a grid block at the origin");
+
+                    a.setItemInHand(InteractionHand.MAIN_HAND, breakTool.copy());
+                    aimAt(a, PlacementShape.of(record).bounds().getCenter());
+                    a.setOnGround(true);
+                    if (instantBreak) {
+                        restoredInstantSnapshots[0] = snapshotsFor(level, arena.actorConn(), chunk.getPos()).size();
+                        restoredInstantSnapshots[1] = snapshotsFor(level, arena.bystanderConn(), chunk.getPos()).size();
+                    }
+                    Optional<Placement> started = PlacementService.startBreaking(level, a);
+                    helper.assertTrue(
+                            instantBreak
+                                    ? started.filter(record::equals).isPresent()
+                                    : started.isEmpty(),
+                            "the restored single-unit break must follow its "
+                                    + (instantBreak ? "instant" : "tracked") + " survival route, got " + started);
+                })
+                .thenIdle(instantBreak ? 1 : 20)
+                .thenExecute(() -> {
+                    BlockPlacement record = restoredHolder[0];
+                    a.setOnGround(true);
+                    int aSnapshotsBefore = instantBreak
+                            ? restoredInstantSnapshots[0]
+                            : snapshotsFor(level, arena.actorConn(), chunk.getPos()).size();
+                    int bSnapshotsBefore = instantBreak
+                            ? restoredInstantSnapshots[1]
+                            : snapshotsFor(level, arena.bystanderConn(), chunk.getPos()).size();
+                    Optional<Placement> broken = instantBreak
+                            ? Optional.of(record)
+                            : PlacementService.stopBreaking(level, a);
+                    helper.assertTrue(
+                            broken.isPresent() && broken.get().equals(record),
+                            "the repeated break must commit the restored record, got " + broken);
+                    assertBrokenBroadcast(helper, level, arena.actorConn(), chunk, record, aSnapshotsBefore);
+                    assertBrokenBroadcast(helper, level, arena.bystanderConn(), chunk, record, bSnapshotsBefore);
+                    helper.assertTrue(
+                            recordsAt(arena.storage().blockSnapshot(), center).isEmpty(),
+                            "the repeated break must remove the restored record");
+                    helper.assertTrue(
+                            itemCount(level, arena.dropArea(), dropItem) == 1
+                                    && dropCount(level, arena.dropArea()) == 1,
+                            "the repeated break must drop only the restored single unit, closing the no-net-gain loop");
+                    helper.assertTrue(
+                            outlinesAt(arena.storage(), center).equals(List.of(new PlacementOutline(record, true))),
+                            "the restored record must inherit the remembered outline marker on its next break");
+                    // Clean the shared arena for the next family.
+                    for (PlacementOutline outline : outlinesAt(arena.storage(), center)) {
+                        arena.storage().removeOutline(outline);
+                    }
+                    clearDrops(level, arena.dropArea());
+                });
+    }
+
+    /** Authenticates the restore aim so a rejection proves the source match, not a missed ray. */
+    private static void assertOutlineAim(
+            GameTestHelper helper,
+            ServerLevel level,
+            ServerPlayer player,
+            PlacementPos center,
+            Placement expectedContent) {
+        HitResult hit = player.pick(player.blockInteractionRange(), 1.0F, false);
+        PlacementTargeting.Target realTarget = PlacementTargeting.pick(level, player, hit).orElse(null);
+        BlockPos regionCenter = PlacementOutlineTargeting.regionCenter(realTarget, hit, player.blockPosition());
+        Optional<PlacementOutlineTargeting.Target> picked =
+                PlacementOutlineTargeting.pick(level, player, hit, realTarget, regionCenter);
+        helper.assertTrue(
+                picked.isPresent()
+                        && picked.get().outline().center().equals(center)
+                        && picked.get().outline().content().equals(expectedContent),
+                "the restore aim must strike the remembered outline at " + center + ", got " + picked);
+    }
+
+    // Exact filter to this test's center: the batch shares chunk columns, so other tests'
+    // outlines must never enter the comparison.
+    private static List<PlacementOutline> outlinesAt(PlacementStorage storage, PlacementPos center) {
+        List<PlacementOutline> matches = new ArrayList<>();
+        for (PlacementOutline outline : storage.outlines()) {
+            if (outline.center().equals(center)) {
+                matches.add(outline);
+            }
+        }
+        return matches;
+    }
+
+    /** The real dropped item count for one item type inside the drop area. */
+    private static int itemCount(ServerLevel level, AABB area, Item item) {
+        int count = 0;
+        for (ItemEntity entity : level.getEntitiesOfClass(ItemEntity.class, area)) {
+            if (entity.getItem().is(item)) {
+                count += entity.getItem().getCount();
+            }
+        }
+        return count;
+    }
+
+    /** Every dropped item in the area, so extra resource types cannot hide behind a typed count. */
+    private static int dropCount(ServerLevel level, AABB area) {
+        int count = 0;
+        for (ItemEntity entity : level.getEntitiesOfClass(ItemEntity.class, area)) {
+            count += entity.getItem().getCount();
+        }
+        return count;
+    }
+
+    private static void clearDrops(ServerLevel level, AABB area) {
+        for (ItemEntity entity : level.getEntitiesOfClass(ItemEntity.class, area)) {
+            entity.discard();
+        }
     }
 
     /** Re-picks the placement from the player's own ray: the authentication the native entry repeats. */

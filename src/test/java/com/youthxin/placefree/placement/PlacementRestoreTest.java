@@ -15,6 +15,11 @@ import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CandleBlock;
+import net.minecraft.world.level.block.SeaPickleBlock;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.BeforeAll;
@@ -54,6 +59,61 @@ class PlacementRestoreTest {
                 .isPresent());
         assertFalse(PlacementService.restoredRecord(temporary, new ItemStack(Items.STONE))
                 .orElseThrow().rememberOutline(), "a temporary outline restores a non-remembering record");
+    }
+
+    @Test
+    void doubleSlabRestoreRebuildsOnlyTheSingleHeldSlab() {
+        BlockState merged = Blocks.OAK_SLAB.defaultBlockState().setValue(SlabBlock.TYPE, SlabType.DOUBLE);
+        PlacementOutline outline = new PlacementOutline(
+                new BlockPlacement(CENTER, merged, TRANSFORM), true);
+
+        Optional<Placement> restored = PlacementService.restoredRecord(outline, new ItemStack(Items.OAK_SLAB));
+
+        BlockPlacement record = assertInstanceOf(BlockPlacement.class, restored.orElseThrow());
+        assertEquals(Blocks.OAK_SLAB.defaultBlockState(), record.state(),
+                "one held slab must rebuild one ordinary slab, never the remembered double slab");
+        assertEquals(TRANSFORM, record.transform());
+    }
+
+    @Test
+    void evolvedCandleRestoreRebuildsOnlyOneCandle() {
+        BlockState merged = Blocks.CANDLE.defaultBlockState()
+                .setValue(CandleBlock.CANDLES, 4)
+                .setValue(CandleBlock.LIT, true);
+        PlacementOutline outline = new PlacementOutline(
+                new BlockPlacement(CENTER, merged, TRANSFORM), true);
+
+        BlockPlacement record = assertInstanceOf(BlockPlacement.class,
+                PlacementService.restoredRecord(outline, new ItemStack(Items.CANDLE)).orElseThrow());
+
+        assertEquals(Blocks.CANDLE.defaultBlockState(), record.state(),
+                "one held candle must not restore the remembered count or lit state");
+    }
+
+    @Test
+    void evolvedSeaPickleRestoreRebuildsOnlyOnePickle() {
+        BlockState merged = Blocks.SEA_PICKLE.defaultBlockState().setValue(SeaPickleBlock.PICKLES, 4);
+        PlacementOutline outline = new PlacementOutline(
+                new BlockPlacement(CENTER, merged, TRANSFORM), true);
+
+        BlockPlacement record = assertInstanceOf(BlockPlacement.class,
+                PlacementService.restoredRecord(outline, new ItemStack(Items.SEA_PICKLE)).orElseThrow());
+
+        assertEquals(Blocks.SEA_PICKLE.defaultBlockState(), record.state(),
+                "one held sea pickle must rebuild one item's base state, never four pickles");
+    }
+
+    @Test
+    void pottedFlowerPotOutlineRejectsSourcesThatCannotRebuildIt() {
+        PlacementOutline outline = new PlacementOutline(
+                new BlockPlacement(CENTER, Blocks.POTTED_POPPY.defaultBlockState(), TRANSFORM), true);
+
+        assertTrue(PlacementService.restoredRecord(outline, new ItemStack(Items.FLOWER_POT)).isEmpty(),
+                "an empty pot item cannot legitimately rebuild a potted flower");
+        assertTrue(PlacementService.restoredRecord(outline, new ItemStack(Items.POPPY)).isEmpty(),
+                "a flower alone cannot legitimately rebuild pot and flower");
+        assertEquals(Blocks.POTTED_POPPY.defaultBlockState(),
+                ((BlockPlacement) outline.content()).state(), "rejection must not mutate the outline");
     }
 
     @Test

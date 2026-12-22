@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -23,6 +24,7 @@ import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -242,18 +244,7 @@ public final class PlacementService {
         if (context == null) {
             return Optional.empty();
         }
-        Boolean previousObstructionPolicy = IGNORE_PLACEMENT_ENTITY_OBSTRUCTION.get();
-        IGNORE_PLACEMENT_ENTITY_OBSTRUCTION.set(Boolean.TRUE);
-        BlockState state;
-        try {
-            state = ((BlockItemInvoker) blockItem).placefree$getPlacementState(context);
-        } finally {
-            if (previousObstructionPolicy == null) {
-                IGNORE_PLACEMENT_ENTITY_OBSTRUCTION.remove();
-            } else {
-                IGNORE_PLACEMENT_ENTITY_OBSTRUCTION.set(previousObstructionPolicy);
-            }
-        }
+        BlockState state = resolvePlacementState(blockItem, context);
         // Non-MODEL visuals require a declared static family; arbitrary entity renderers are not
         // admitted speculatively and never become a per-frame fallback.
         if (state == null
@@ -274,6 +265,21 @@ public final class PlacementService {
         PlacementPos center =
                 PlacementShape.placeAgainst(surface, sanitized, PlacementShape.LocalBox.of(state), offset);
         return Optional.of(new BlockPlacement(center, state, sanitized, true, blockEntityData));
+    }
+
+    @Nullable
+    private static BlockState resolvePlacementState(BlockItem blockItem, BlockPlaceContext context) {
+        Boolean previousObstructionPolicy = IGNORE_PLACEMENT_ENTITY_OBSTRUCTION.get();
+        IGNORE_PLACEMENT_ENTITY_OBSTRUCTION.set(Boolean.TRUE);
+        try {
+            return ((BlockItemInvoker) blockItem).placefree$getPlacementState(context);
+        } finally {
+            if (previousObstructionPolicy == null) {
+                IGNORE_PLACEMENT_ENTITY_OBSTRUCTION.remove();
+            } else {
+                IGNORE_PLACEMENT_ENTITY_OBSTRUCTION.set(previousObstructionPolicy);
+            }
+        }
     }
 
     /**
@@ -371,36 +377,63 @@ public final class PlacementService {
     }
 
     /**
-     * Server-authoritative restore: the pure match deliberately drops old block-entity content,
-     * then this path captures the actual consumed source against the remembered state and pose.
+     * Server-authoritative restore: match the outline's content, then resolve a fresh state from
+     * the actual source through the item's own placement logic. A virtual air origin prevents the
+     * remembered evolved state from merging into itself; the old block-entity content is dropped
+     * and the new source is captured against the remembered pose.
      */
     public static Optional<Placement> restoredRecord(
             Level level, @Nullable Player player, PlacementOutline outline, ItemStack source) {
         Optional<Placement> matched = restoredRecord(outline, source);
-        if (matched.isEmpty() || !(matched.orElseThrow() instanceof BlockPlacement block)) {
+        if (matched.isEmpty() || !(matched.orElseThrow() instanceof BlockPlacement block)
+                || !(source.getItem() instanceof BlockItem blockItem)) {
             return matched;
         }
+        BlockPos origin = block.center().blockPos();
+        BlockState state = block.state();
+        if (player != null) {
+            try (PlacementInteraction.Capture ignored = new PlacementInteraction.Capture(
+                    level, player, origin, Blocks.AIR.defaultBlockState())) {
+                BlockPlaceContext context = new BlockPlaceContext(
+                        level, player, InteractionHand.MAIN_HAND, source,
+                        new BlockHitResult(Vec3.atCenterOf(origin), Direction.UP, origin, false));
+                context = blockItem.updatePlacementContext(context);
+                if (context == null) {
+                    return Optional.empty();
+                }
+                state = resolvePlacementState(blockItem, context);
+            }
+            if (state == null) {
+                return Optional.empty();
+            }
+            state = PlacementBlockEntities.applyItemState(state, source);
+        }
         CompoundTag blockEntityData = PlacementBlockEntities.capture(
-                level, player, block.center().blockPos(), block.state(), source);
+                level, player, origin, state, source);
         return Optional.of(new BlockPlacement(
-                block.center(), block.state(), block.transform(), block.rememberOutline(), blockEntityData));
+                block.center(), state, block.transform(), block.rememberOutline(), blockEntityData));
     }
 
     /**
-     * The pure restore match: the source must be the outline's own content — the same block for
-     * block content, the same item and components for item content — and the record keeps the
-     * outline's center, form and transform, never the global form toggle. An item restore takes
-     * the whole current source stack as its count (the outline content is normalized to one item;
-     * the count only ever comes from the slot at restore time). The remembered marker is
-     * inherited, so a restored placement leaves the same outline kind on its next removal.
-     * Block-entity content is deliberately absent; the server overload recaptures the new source.
+     * The pure restore match and client gate: the source must be the outline's own content — the
+     * same block for block content, the same item and components for item content. A block match
+     * exposes only the source item's base state (plus its block-state component), never the
+     * remembered evolved state; the server overload replaces that base with the item's fresh
+     * context-resolved placement state. Both paths keep the outline's center, form and transform,
+     * never the global form toggle. An item restore takes the whole current source stack as its
+     * count (the outline content is normalized to one item; the count only ever comes from the
+     * slot at restore time). The remembered marker is inherited, so a restored placement leaves
+     * the same outline kind on its next removal. Block-entity content is deliberately absent;
+     * the server overload recaptures the new source.
      */
     public static Optional<Placement> restoredRecord(PlacementOutline outline, ItemStack source) {
         Placement content = outline.content();
         if (content instanceof BlockPlacement block) {
             if (source.getItem() instanceof BlockItem blockItem && blockItem.getBlock() == block.state().getBlock()) {
+                BlockState restoredState = PlacementBlockEntities.applyItemState(
+                        blockItem.getBlock().defaultBlockState(), source);
                 return Optional.of(new BlockPlacement(
-                        content.center(), block.state(), content.transform(), outline.remembered()));
+                        content.center(), restoredState, content.transform(), outline.remembered()));
             }
             return Optional.empty();
         }

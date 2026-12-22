@@ -1550,6 +1550,23 @@ EXPECTED_TESTS = [
         "visual_checks": headless_visual_checks(),
     },
     {
+        "id": "native_evolved_outline_restore_conserves_resources",
+        "structure": "placefree:basic_block_placement",
+        "steps": [
+            {
+                "id": "execute_native_evolved_outline_restore_conserves_resources",
+                "description": "Evolve slab, candle and sea-pickle placements through native interactions, break and restore each from one matching item, then break again; also reject a potted flowerpot restore from an empty pot",
+            }
+        ],
+        "assertions": [
+            {
+                "id": "native_evolved_restore_resource_conservation",
+                "description": "Evolved breaks drop the real double-slab, four-candle, four-sea-pickle and potted-pot loot; restores derive fresh source-item state, consume exactly one item, preserve pose and synchronize outline removal; repeated breaks drop only one restored unit, while potted-pot rejection preserves the item and outline",
+            }
+        ],
+        "visual_checks": headless_visual_checks(),
+    },
+    {
         "id": "banner_patterns_survive_place_transform_storage_and_wire",
         "structure": "placefree:basic_block_placement",
         "steps": [
