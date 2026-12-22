@@ -13,8 +13,8 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
 /**
- * Supplies a placement's state only while Minecraft executes its own attack branches, and keeps
- * the shared synthetic BLOCK hit out of the use-item pipeline so right-click stays inert.
+ * Supplies a placement's state during vanilla attack branches and routes right-click through the
+ * native use pipeline without materializing a grid block.
  */
 @Mixin(Minecraft.class)
 public abstract class MinecraftMixin {

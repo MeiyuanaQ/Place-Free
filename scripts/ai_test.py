@@ -1482,6 +1482,74 @@ EXPECTED_TESTS = [
         "visual_checks": headless_visual_checks(),
     },
     {
+        "id": "native_flower_pot_replaces_state_and_returns_flower",
+        "structure": "placefree:basic_block_placement",
+        "steps": [
+            {
+                "id": "execute_native_flower_pot_replaces_state_and_returns_flower",
+                "description": "Insert poppies into a flower-pot placement in survival and creative, remove them with an empty hand, then try an invalid plant",
+            }
+        ],
+        "assertions": [
+            {
+                "id": "native_flower_pot_state_and_item_return",
+                "description": "Vanilla pot state replacement, survival consumption, creative retention, flower return and invalid-plant CONSUME semantics persist without touching the coexisting carpet; each commit emits one record to both clients",
+            }
+        ],
+        "visual_checks": headless_visual_checks(),
+    },
+    {
+        "id": "native_candle_empty_hand_extinguishes_without_dirtying_pass",
+        "structure": "placefree:basic_block_placement",
+        "steps": [
+            {
+                "id": "execute_native_candle_empty_hand_extinguishes_without_dirtying_pass",
+                "description": "Extinguish a lit candle placement with an empty hand and use the unlit candle again",
+            }
+        ],
+        "assertions": [
+            {
+                "id": "native_candle_extinguish_and_clean_pass",
+                "description": "The first use stores LIT=false and replays one extinguish sound to each client; the second is a clean non-consuming PASS with no item, storage, sound or packet changes and the coexisting carpet survives",
+            }
+        ],
+        "visual_checks": headless_visual_checks(),
+    },
+    {
+        "id": "native_candle_merge_stacks_to_four_and_cap_consumes_nothing",
+        "structure": "placefree:basic_block_placement",
+        "steps": [
+            {
+                "id": "execute_native_candle_merge_stacks_to_four_and_cap_consumes_nothing",
+                "description": "Merge three survival candle clicks into one placement and attempt a fifth candle at the vanilla cap",
+            }
+        ],
+        "assertions": [
+            {
+                "id": "native_candle_merge_and_cap",
+                "description": "CANDLES advances from one to four while exact center, transform and coexisting carpet survive, survival consumes three source items, each merge emits one record and place sound, and the cap returns non-consuming FAIL without side effects",
+            }
+        ],
+        "visual_checks": headless_visual_checks(),
+    },
+    {
+        "id": "native_rotated_slab_merge_uses_local_hit_face",
+        "structure": "placefree:basic_block_placement",
+        "steps": [
+            {
+                "id": "execute_native_rotated_slab_merge_uses_local_hit_face",
+                "description": "Place a lid-top bottom slab rotated 90 degrees around X, then merge another slab through its world SOUTH/local UP face",
+            }
+        ],
+        "assertions": [
+            {
+                "id": "native_rotated_slab_local_hit",
+                "description": "The inverse-transformed local UP hit produces a double slab while preserving center, transform, source consumption and the coexisting carpet; observers receive one record and one bystander place sound for the merge",
+            }
+        ],
+        "visual_checks": headless_visual_checks(),
+    },
+    {
         "id": "banner_patterns_survive_place_transform_storage_and_wire",
         "structure": "placefree:basic_block_placement",
         "steps": [

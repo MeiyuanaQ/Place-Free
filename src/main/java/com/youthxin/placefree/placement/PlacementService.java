@@ -4,6 +4,7 @@ import com.youthxin.placefree.mixin.BlockItemInvoker;
 import javax.annotation.Nullable;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -11,8 +12,10 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.ServerPlayerGameMode;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
@@ -508,32 +511,127 @@ public final class PlacementService {
     }
 
     /**
-     * Server-authoritative block use: the claim names the target center only, never a client
-     * state, position or transform. The server re-picks from the player's own ray and commits
-     * only when the picked placement is the stored block at that center; the interaction itself
-     * resolves the new state and the commit replaces the record in place.
+     * Server-authenticates the packet's claimed origin and returns the hit {@code handleUseItemOn}
+     * validates. The re-pick above is the OBB coordinate validation, so the returned location is
+     * the origin center to keep the vanilla "hit point within one block of the origin" guard from
+     * rejecting a legitimately large or rotated OBB strike; the world face is kept for the
+     * handler's build-height check, criteria and neighbour update. The vanilla algorithm itself
+     * receives {@link PlacementTargeting.Target#localHit()} from {@link #nativeUseItemOn}.
      */
-    public static Optional<Placement> interact(
-            ServerLevel level, ServerPlayer player, PlacementInteractRequestPayload payload) {
+    public static BlockHitResult nativeUseHit(ServerPlayer player, BlockHitResult hit) {
+        PlacementTargeting.Target target = nativeBlockTarget(player.serverLevel(), player, hit.getBlockPos());
+        if (target == null) {
+            return hit;
+        }
+        BlockPos origin = target.blockPos();
+        return new BlockHitResult(
+                Vec3.atCenterOf(origin), target.surfaceHit().getDirection(), origin, false);
+    }
+
+    /** Runs a verified placement merge in one capture session; placement misses never reach real blocks. */
+    public static InteractionResult nativeUseItemOn(
+            ServerPlayerGameMode gameMode,
+            ServerPlayer player,
+            ServerLevel level,
+            ItemStack stack,
+            InteractionHand hand,
+            BlockHitResult hit) {
+        BlockPos origin = hit.getBlockPos();
+        PlacementTargeting.Target repicked = repickPlacement(level, player);
+        if (!isNativeBlockTarget(repicked, origin)) {
+            // A stale or forged packet must not fall through to a real block while the server ray
+            // actually hits a placement, or when any placement still shares the claimed origin.
+            if (repicked != null || hasPlacementAtOrigin(level, origin)) {
+                return InteractionResult.FAIL;
+            }
+            return gameMode.useItemOn(player, level, stack, hand, hit);
+        }
+        PlacementTargeting.Target target = repicked;
         if (!canFreePlace(player)) {
-            return Optional.empty();
+            return InteractionResult.FAIL;
         }
-        PlacementPos center = payload.center();
-        ChunkPos chunkPos = center.chunkPos();
+        BlockPlacement picked = (BlockPlacement) target.placement();
+        LevelChunk chunk = level.getChunkSource().getChunk(picked.center().chunkPos().x, picked.center().chunkPos().z, false);
+        if (chunk == null || !picked.equals(storedAt(chunk, picked.center()))) {
+            return InteractionResult.FAIL;
+        }
+        List<ItemStack> inventoryBefore = PlacementCommit.snapshotInventory(player.getInventory());
+        InteractionResult action;
+        Optional<PlacementInteraction.Captured> captured;
+        boolean invalid;
+        boolean activity;
+        try (PlacementInteraction.Capture capture = new PlacementInteraction.Capture(
+                level, player, target.blockPos(), picked.state(), PlacementShape.of(picked))) {
+            if (!canNativeUse(level, target.blockPos(), picked.state())) {
+                return InteractionResult.FAIL;
+            }
+            action = gameMode.useItemOn(player, level, stack, hand, target.localHit());
+            captured = capture.finish(action);
+            invalid = capture.isInvalid();
+            activity = capture.hasActivity();
+        }
+        if (!invalid && captured.isPresent()) {
+            PlacementInteraction.Captured outcome = captured.get();
+            BlockState state = outcome.state();
+            if (state == null) {
+                // A consuming interaction may change only items/statistics. It commits without
+                // dirtying storage or emitting a placement record packet.
+                new PlacementInteraction.Result(
+                        picked, outcome.sounds(), outcome.entities(), outcome.gameEvents())
+                        .replayEffects(level, player);
+                return action;
+            }
+            BlockPlacement replacement = state.isAir() ? null : PlacementInteraction.replaceState(picked, state);
+            PlacementInteraction.Result result = new PlacementInteraction.Result(
+                    replacement, outcome.sounds(), outcome.entities(), outcome.gameEvents());
+            if (PlacementCommit.commitInteraction(level, player, picked, result)) {
+                return action;
+            }
+        } else if (!invalid && !action.consumesAction() && !activity) {
+            return action;
+        }
+        PlacementCommit.restoreInventory(player.getInventory(), inventoryBefore);
+        // The client predicted the native interaction; broadcastChanges alone would see no
+        // difference after the restore, so resend the authoritative container slots.
+        player.inventoryMenu.sendAllDataToRemote();
+        return action.consumesAction() ? InteractionResult.FAIL : action;
+    }
+
+    /** Menus and block-entity lifecycles require a persistent world block, not a use transaction. */
+    public static boolean canNativeUse(Level level, BlockPos origin, BlockState state) {
+        return !state.hasBlockEntity() && state.getMenuProvider(level, origin) == null;
+    }
+
+    /** Server re-pick from the player's own ray; null when the ray hits no placement. */
+    @Nullable
+    private static PlacementTargeting.Target repickPlacement(ServerLevel level, ServerPlayer player) {
+        HitResult ray = player.pick(player.blockInteractionRange(), 1.0F, false);
+        return PlacementTargeting.pick(level, player, ray).orElse(null);
+    }
+
+    /** Whether the re-picked placement is the block placement at the claimed origin. */
+    private static boolean isNativeBlockTarget(@Nullable PlacementTargeting.Target target, BlockPos origin) {
+        return target != null
+                && target.placement() instanceof BlockPlacement
+                && target.blockPos().equals(origin);
+    }
+
+    /** Re-picks a block placement at the claimed origin; client state is never used. */
+    @Nullable
+    private static PlacementTargeting.Target nativeBlockTarget(ServerLevel level, ServerPlayer player, BlockPos origin) {
+        PlacementTargeting.Target target = repickPlacement(level, player);
+        return isNativeBlockTarget(target, origin) ? target : null;
+    }
+
+    /** A stale or forged placement packet must not fall through to a real block at the same origin. */
+    private static boolean hasPlacementAtOrigin(ServerLevel level, BlockPos origin) {
+        ChunkPos chunkPos = new ChunkPos(origin);
         LevelChunk chunk = level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, false);
-        if (chunk == null) {
-            return Optional.empty();
-        }
-        if (!(storedAt(chunk, center) instanceof BlockPlacement)) {
-            return Optional.empty();
-        }
-        HitResult hit = player.pick(player.blockInteractionRange(), 1.0F, false);
-        PlacementTargeting.Target target = PlacementTargeting.pick(level, player, hit).orElse(null);
-        if (target == null || !(target.placement() instanceof BlockPlacement picked)
-                || !picked.center().equals(center)) {
-            return Optional.empty();
-        }
-        return PlacementCommit.interact(level, player, picked, target.surfaceHit());
+        return chunk != null
+                && PlacementStorage.existing(chunk)
+                        .map(storage -> storage.placements().stream()
+                                .anyMatch(placement -> placement.center().blockPos().equals(origin)))
+                        .orElse(false);
     }
 
     /** The stored record at the exact center, or null. */

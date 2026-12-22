@@ -39,9 +39,6 @@ public final class PlacementNetwork {
         registrar.playToServer(
                 PlacementRetrieveRequestPayload.TYPE, PlacementRetrieveRequestPayload.STREAM_CODEC,
                 PlacementNetwork::onRetrieveRequest);
-        registrar.playToServer(
-                PlacementInteractRequestPayload.TYPE, PlacementInteractRequestPayload.STREAM_CODEC,
-                PlacementNetwork::onInteractRequest);
         registrar.playToClient(
                 PlacementBrokenPayload.TYPE, PlacementBrokenPayload.STREAM_CODEC, PlacementNetwork::onBroken);
     }
@@ -92,14 +89,6 @@ public final class PlacementNetwork {
         context.enqueueWork(() -> {
             if (context.player() instanceof ServerPlayer player) {
                 PlacementService.retrieveOne(player.serverLevel(), player, payload);
-            }
-        });
-    }
-
-    private static void onInteractRequest(PlacementInteractRequestPayload payload, IPayloadContext context) {
-        context.enqueueWork(() -> {
-            if (context.player() instanceof ServerPlayer player) {
-                PlacementService.interact(player.serverLevel(), player, payload);
             }
         });
     }

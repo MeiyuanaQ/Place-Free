@@ -1,11 +1,8 @@
 package com.youthxin.placefree;
 
-import com.youthxin.placefree.placement.BlockPlacement;
 import com.youthxin.placefree.placement.PlacementForm;
 import com.youthxin.placefree.placement.ItemGeometry;
 import com.youthxin.placefree.placement.ItemPlacement;
-import com.youthxin.placefree.placement.PlacementInteractRequestPayload;
-import com.youthxin.placefree.placement.PlacementInteraction;
 import com.youthxin.placefree.placement.PlacementOutlineTargeting;
 import com.youthxin.placefree.placement.PlacementRequestPayload;
 import com.youthxin.placefree.placement.PlacementRestoreRequestPayload;
@@ -106,10 +103,10 @@ public class placefreeClient {
         if (tryStartPlacement(minecraft, event.getHand(), held)) {
             event.setCanceled(true);
         }
-        // Main-hand right-click uses an item placement: take one, or sneak to restock/take half;
-        // an openable block placement (door/trapdoor/fence gate) sends a center-only interact
-        // request instead of the native use. Alt keeps its placement/restore priority, and the
-        // server re-picks the target and applies its authoritative held stack and sneak state.
+        // Main-hand right-click uses an item placement: take one, or sneak to restock/take half.
+        // Block placements continue through vanilla's native use path. Alt keeps its
+        // placement/restore priority, and the server re-picks the target and applies its
+        // authoritative held stack and sneak state.
         if (!held && event.getHand() == InteractionHand.MAIN_HAND && minecraft.player != null
                 && minecraft.level != null
                 && PlacementService.canFreePlace(minecraft.gameMode.getPlayerMode())) {
@@ -117,11 +114,6 @@ public class placefreeClient {
             if (target != null && target.placement() instanceof ItemPlacement) {
                 PacketDistributor.sendToServer(
                         new PlacementRetrieveRequestPayload(target.placement().center()));
-                event.setCanceled(true);
-                event.setSwingHand(true);
-            } else if (target != null && target.placement() instanceof BlockPlacement block
-                    && PlacementInteraction.isOpenable(block.state())) {
-                PacketDistributor.sendToServer(new PlacementInteractRequestPayload(block.center()));
                 event.setCanceled(true);
                 event.setSwingHand(true);
             }

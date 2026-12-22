@@ -23,12 +23,10 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.network.PacketDistributor;
 
 /**
- * Client targeting and mixin adapter for placement breaking. Block placements expose a synthetic
- * vanilla BLOCK hit to the attack/mining pipeline only (the use-item pipeline sees MISS) and
- * borrow their state only inside the vanilla attack/mining methods, so {@code Minecraft} and
- * {@code MultiPlayerGameMode} own swing, progress, delays and aborts. The adapter translates only
- * the three vanilla destroy intents and never writes a placement into the block grid. Item
- * placements retain the original immediate custom break path.
+ * Client targeting and mixin adapter for placement breaking and native use. Block placements expose a synthetic
+ * vanilla BLOCK hit to attack, mining and right-click. Mining borrows the placement state only inside vanilla methods, so {@code Minecraft} and {@code MultiPlayerGameMode} own swing,
+ * progress, delays and aborts. The adapter never writes a placement into the block grid. Item placements retain
+ * the original immediate custom break path.
  */
 public final class PlacementClientAttack {
     private static final PlacementBreakState BREAK_STATE = new PlacementBreakState();
@@ -173,19 +171,30 @@ public final class PlacementClientAttack {
         return BlockHitResult.miss(location, direction, pos);
     }
 
-    /**
-     * The use pipeline shares {@code hitResult} with attack: the synthetic BLOCK hit would route
-     * right-click into vanilla block interaction at the placement cell (placing into the real air
-     * cell or interacting with a co-located support). Downgrade it to MISS so use-item keeps its
-     * pre-adaptation air semantics; only the attack/mining pipeline sees the BLOCK hit.
-     */
+    /** Routes every block placement through vanilla use unless selection owns the press. */
     public static HitResult useItemHit(HitResult hit) {
         PlacementTargeting.Target target = currentBlockTarget();
         if (target == null || hit == null) {
             return hit;
         }
         BlockHitResult surface = target.surfaceHit();
-        return BlockHitResult.miss(surface.getLocation(), surface.getDirection(), surface.getBlockPos());
+        PlacementSelection.SelectionView selection = PlacementSelection.view();
+        if (selection.ownsPress() || selection.protects(target.placement())) {
+            return BlockHitResult.miss(surface.getLocation(), surface.getDirection(), surface.getBlockPos());
+        }
+        return surface;
+    }
+
+    /** The authoritative client target for a native prediction call, or null for ordinary blocks. */
+    @Nullable
+    public static PlacementTargeting.Target nativeUseTarget(BlockHitResult hit) {
+        PlacementTargeting.Target target = currentBlockTarget();
+        if (target == null
+                || !target.blockPos().equals(hit.getBlockPos())
+                || target.location().distanceToSqr(hit.getLocation()) > 1.0E-6) {
+            return null;
+        }
+        return target;
     }
 
     /**

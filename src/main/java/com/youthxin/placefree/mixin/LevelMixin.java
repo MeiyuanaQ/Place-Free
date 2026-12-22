@@ -2,20 +2,17 @@ package com.youthxin.placefree.mixin;
 
 import com.youthxin.placefree.placement.PlacementCollisions;
 import com.youthxin.placefree.placement.PlacementInteraction;
-import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
-import net.minecraft.sounds.SoundEvent;
-import net.minecraft.sounds.SoundSource;
-import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.BlockHitResult;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
@@ -37,6 +34,38 @@ public abstract class LevelMixin implements BlockGetter {
     }
 
     @Inject(
+            method = "getBlockState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;",
+            at = @At("HEAD"),
+            cancellable = true)
+    private void placefree$capturePlacementBlockState(BlockPos pos, CallbackInfoReturnable<BlockState> cir) {
+        BlockState captured = PlacementInteraction.captureBlockState((Level) (Object) this, pos);
+        if (captured != null) {
+            cir.setReturnValue(captured);
+        }
+    }
+
+    @Inject(
+            method = "getFluidState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/material/FluidState;",
+            at = @At("HEAD"),
+            cancellable = true)
+    private void placefree$capturePlacementFluidState(BlockPos pos, CallbackInfoReturnable<FluidState> cir) {
+        BlockState captured = PlacementInteraction.captureBlockState((Level) (Object) this, pos);
+        if (captured != null) {
+            cir.setReturnValue(captured.getFluidState());
+        }
+    }
+
+    @Inject(
+            method = "getBlockEntity(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/entity/BlockEntity;",
+            at = @At("HEAD"),
+            cancellable = true)
+    private void placefree$capturePlacementBlockEntity(BlockPos pos, CallbackInfoReturnable<BlockEntity> cir) {
+        if (PlacementInteraction.captureBlockState((Level) (Object) this, pos) != null) {
+            cir.setReturnValue(null);
+        }
+    }
+
+    @Inject(
             method = "setBlock(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;II)Z",
             at = @At("HEAD"),
             cancellable = true)
@@ -46,23 +75,6 @@ public abstract class LevelMixin implements BlockGetter {
                 (Level) (Object) this, pos, state, flags, recursionLeft);
         if (captured != null) {
             cir.setReturnValue(captured);
-        }
-    }
-
-    @Inject(
-            method = "playSound(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/core/BlockPos;Lnet/minecraft/sounds/SoundEvent;Lnet/minecraft/sounds/SoundSource;FF)V",
-            at = @At("HEAD"),
-            cancellable = true)
-    private void placefree$capturePlacementSound(
-            @Nullable Player player,
-            BlockPos pos,
-            SoundEvent sound,
-            SoundSource source,
-            float volume,
-            float pitch,
-            CallbackInfo ci) {
-        if (PlacementInteraction.captureSound((Level) (Object) this, player, pos, sound, source, volume, pitch)) {
-            ci.cancel();
         }
     }
 }

@@ -16,7 +16,6 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.phys.BlockHitResult;
 import net.neoforged.neoforge.network.PacketDistributor;
 
 /** Server-side placement writes, feedback, authoritative consumption and client notification. */
@@ -90,31 +89,34 @@ final class PlacementCommit {
     }
 
     /**
-     * Replaces an openable block placement's stored state in place: the server-side interaction
-     * resolves the new state, the record keeps its center, transform and remembered-outline
-     * marker, and the sound replays only after the replacement landed.
+     * Commits an already resolved native result; the caller owns any item rollback on failure.
+     * A null placement is the native algorithm's final air state and deletes the record; a
+     * non-null one replaces it in place. Success replays the captured sound and sends exactly
+     * one single-record packet to the chunk's trackers; failure writes nothing and sends nothing.
      */
-    static Optional<Placement> interact(
-            ServerLevel level, ServerPlayer player, BlockPlacement target, BlockHitResult hit) {
-        Optional<PlacementInteraction.Result> interaction = PlacementInteraction.interact(level, player, target, hit);
-        if (interaction.isEmpty()) {
-            return Optional.empty();
-        }
+    static boolean commitInteraction(
+            ServerLevel level, ServerPlayer player, BlockPlacement target, PlacementInteraction.Result result) {
         ChunkPos chunkPos = target.center().chunkPos();
         LevelChunk chunk = level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, false);
         if (chunk == null) {
-            return Optional.empty();
+            return false;
         }
         PlacementStorage storage = PlacementStorage.of(chunk);
-        if (!storage.remove(target)) {
-            return Optional.empty();
-        }
-        PlacementInteraction.Result result = interaction.get();
         BlockPlacement replacement = result.placement();
-        storage.add(replacement);
-        result.replaySound(player);
-        sendChunkSnapshot(level, chunkPos);
-        return Optional.of(replacement);
+        boolean committed = replacement == null
+                ? storage.remove(target)
+                : storage.replace(target, replacement);
+        if (!committed) {
+            return false;
+        }
+        result.replayEffects(level, player);
+        PacketDistributor.sendToPlayersTrackingChunk(
+                level,
+                chunkPos,
+                replacement == null
+                        ? new PlacementBrokenPayload(target)
+                        : new PlacementPlacedPayload(replacement));
+        return true;
     }
 
     /** Moves a held matching stack into the placement before consuming the authoritative source. */
@@ -295,7 +297,7 @@ final class PlacementCommit {
                 1.0F);
     }
 
-    private static List<ItemStack> snapshotInventory(Inventory inventory) {
+    static List<ItemStack> snapshotInventory(Inventory inventory) {
         List<ItemStack> snapshot = new ArrayList<>(inventory.getContainerSize());
         for (int i = 0; i < inventory.getContainerSize(); i++) {
             snapshot.add(inventory.getItem(i).copy());
@@ -303,7 +305,7 @@ final class PlacementCommit {
         return snapshot;
     }
 
-    private static void restoreInventory(Inventory inventory, List<ItemStack> snapshot) {
+    static void restoreInventory(Inventory inventory, List<ItemStack> snapshot) {
         for (int i = 0; i < snapshot.size(); i++) {
             inventory.setItem(i, snapshot.get(i));
         }

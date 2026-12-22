@@ -435,6 +435,41 @@ public final class PlacementShape {
         return Math.abs(axis.dot(delta)) > own + other + EPSILON;
     }
 
+    /**
+     * World point in origin-cell local coordinates (Slice 1 contract):
+     * {@code 0.5 + R^T(worldPoint - anchor)/scale}. The anchor is the virtual block's cell
+     * center, so the unit box maps to [0,1] on every axis and the vanilla block algorithms
+     * read the clicked face height and in-cell aim from the result.
+     */
+    public Vec3 toBlockLocal(Vec3 worldPoint) {
+        Vec3 local = this.toLocal(worldPoint.subtract(this.center));
+        double scale = this.transform.scale();
+        return new Vec3(0.5 + local.x / scale, 0.5 + local.y / scale, 0.5 + local.z / scale);
+    }
+
+    /**
+     * World normal in placement-local coordinates (Slice 1 contract): {@code R^T(worldNormal)}.
+     * A normal carries direction only, so the inverse rotation applies without the inverse scale.
+     */
+    public Vec3 toLocalNormal(Vec3 worldNormal) {
+        return this.toLocal(worldNormal);
+    }
+
+    /** Origin-cell local point in world space: {@code anchor + R·(scale·(local - 0.5))}. */
+    public Vec3 toBlockWorld(Vec3 localPoint) {
+        Vec3 local = localPoint.subtract(0.5, 0.5, 0.5).scale(this.transform.scale());
+        return this.center.add(this.fromLocal(local));
+    }
+
+    /** Rotates a local direction or velocity without applying the placement's size scale. */
+    public Vec3 toWorldDirection(Vec3 localDirection) {
+        return this.fromLocal(localDirection);
+    }
+
+    private Vec3 fromLocal(Vec3 local) {
+        return this.axisX.scale(local.x).add(this.axisY.scale(local.y)).add(this.axisZ.scale(local.z));
+    }
+
     private Vec3 toLocal(Vec3 world) {
         return new Vec3(world.dot(this.axisX), world.dot(this.axisY), world.dot(this.axisZ));
     }

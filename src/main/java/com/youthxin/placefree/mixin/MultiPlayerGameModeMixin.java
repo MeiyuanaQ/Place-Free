@@ -1,13 +1,27 @@
 package com.youthxin.placefree.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.youthxin.placefree.placement.BlockPlacement;
+import com.youthxin.placefree.placement.PlacementInteraction;
+import com.youthxin.placefree.placement.PlacementService;
+import com.youthxin.placefree.placement.PlacementShape;
+import com.youthxin.placefree.placement.PlacementTargeting;
 import com.youthxin.placefree.placement.client.PlacementClientAttack;
+import java.util.Optional;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.Packet;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -79,5 +93,51 @@ public abstract class MultiPlayerGameModeMixin {
     private void placefree$finishInstantStart(
             BlockPos pos, Direction face, CallbackInfoReturnable<Boolean> cir) {
         PlacementClientAttack.finishStart(pos);
+    }
+
+    /**
+     * Uses one virtual-origin session for admission and the complete vanilla client prediction.
+     * {@code ClientLevel.setBlock} records the virtual pre-write state as the prediction's known
+     * server state even though the captured write never touches the grid; re-verify the real grid
+     * state afterwards so the block-changed ack can never materialize the placement.
+     */
+    @WrapMethod(method = "performUseItemOn")
+    private InteractionResult placefree$nativeUse(
+            LocalPlayer player,
+            InteractionHand hand,
+            BlockHitResult hit,
+            Operation<InteractionResult> original) {
+        PlacementTargeting.Target target = PlacementClientAttack.nativeUseTarget(hit);
+        if (target == null) {
+            return original.call(player, hand, hit);
+        }
+        Minecraft minecraft = Minecraft.getInstance();
+        // Mirror the server's authoritative rejection so the hand loop stops instead of retrying.
+        if (!PlacementService.canFreePlace(minecraft.gameMode.getPlayerMode())) {
+            return InteractionResult.FAIL;
+        }
+        BlockPlacement placement = (BlockPlacement) target.placement();
+        ItemStack beforeUse = player.getItemInHand(hand).copy();
+        InteractionResult result;
+        Optional<PlacementInteraction.Captured> captured;
+        boolean invalid;
+        boolean activity;
+        try (PlacementInteraction.Capture capture = new PlacementInteraction.Capture(
+                minecraft.level, player, target.blockPos(), placement.state(), PlacementShape.of(placement))) {
+            if (!PlacementService.canNativeUse(minecraft.level, target.blockPos(), placement.state())) {
+                return InteractionResult.FAIL;
+            }
+            result = original.call(player, hand, target.localHit());
+            captured = capture.finish(result);
+            invalid = capture.isInvalid();
+            activity = capture.hasActivity();
+        }
+        minecraft.level.setServerVerifiedBlockState(
+                target.blockPos(), minecraft.level.getBlockState(target.blockPos()), 19);
+        if (invalid || (result.consumesAction() && captured.isEmpty()) || (!result.consumesAction() && activity)) {
+            player.setItemInHand(hand, beforeUse);
+            return result.consumesAction() ? InteractionResult.FAIL : result;
+        }
+        return result;
     }
 }

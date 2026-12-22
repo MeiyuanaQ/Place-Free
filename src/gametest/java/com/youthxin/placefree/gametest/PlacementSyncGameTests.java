@@ -17,8 +17,8 @@ import com.youthxin.placefree.placement.PlacementPos;
 import com.youthxin.placefree.placement.PlacementRotation;
 import com.youthxin.placefree.placement.PlacementShape;
 import com.youthxin.placefree.placement.PlacementStorage;
+import com.youthxin.placefree.placement.PlacementTargeting;
 import com.youthxin.placefree.placement.PlacementTransform;
-import com.youthxin.placefree.placement.PlacementInteractRequestPayload;
 import com.youthxin.placefree.placement.PlacementRetrieveRequestPayload;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -50,17 +50,21 @@ import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CandleBlock;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.phys.AABB;
@@ -996,13 +1000,11 @@ public final class PlacementSyncGameTests {
                 .thenIdle(2)
                 .thenExecute(() -> {
                     // The door panel is thin and offset from its anchor; aim at its actual OBB.
-                    // aimAt stands two blocks south, so open the arena barrier for both interactions.
                     helper.setBlock(SUPPORT.above().south(), Blocks.AIR);
                     aimAt(a, PlacementShape.of(target).bounds().getCenter());
-                    Optional<Placement> interacted = PlacementService.interact(
-                            level, a, new PlacementInteractRequestPayload(center));
-                    helper.assertTrue(interacted.isPresent(), "the wooden door must open through the native algorithm");
-                    BlockPlacement opened = (BlockPlacement) interacted.get();
+                    int aSnapshotsBefore = snapshotsFor(level, aConn, chunk.getPos()).size();
+                    int bSnapshotsBefore = snapshotsFor(level, bConn, chunk.getPos()).size();
+                    BlockPlacement opened = nativeMerge(helper, level, a, chunk, center);
                     helper.assertTrue(opened.state().getValue(DoorBlock.OPEN), "the stored door must be OPEN");
                     helper.assertTrue(
                             opened.center().equals(center) && opened.transform().equals(transform)
@@ -1016,27 +1018,26 @@ public final class PlacementSyncGameTests {
                     helper.assertTrue(
                             recordsAt(PlacementStorage.of(chunk).blockSnapshot(), center).equals(List.of(opened)),
                             "the door must be replaced exactly once in persistent storage");
+                    assertOnePlacedRecord(helper, aConn, center, opened, 1);
+                    assertOnePlacedRecord(helper, bConn, center, opened, 1);
                     helper.assertTrue(
-                            latestSnapshotRecords(level, aConn, chunk.getPos(), center).equals(List.of(opened))
-                                    && latestSnapshotRecords(level, bConn, chunk.getPos(), center)
-                                            .equals(List.of(opened)),
-                            "both clients must receive the same authoritative open-door snapshot");
-                    List<ClientboundSoundPacket> actorSounds = soundsAt(aConn, center);
+                            snapshotsFor(level, aConn, chunk.getPos()).size() == aSnapshotsBefore
+                                    && snapshotsFor(level, bConn, chunk.getPos()).size() == bSnapshotsBefore,
+                            "a native state replacement must not resend the chunk attachment");
+                    List<ClientboundSoundPacket> bystanderSounds = soundsAt(bConn, center);
                     helper.assertTrue(
-                            actorSounds.size() == 1
-                                    && actorSounds.get(0).getSound().value() == SoundEvents.WOODEN_DOOR_OPEN
-                                    && soundsAt(bConn, center).isEmpty(),
-                            "only the actor must receive the captured vanilla open sound");
+                            bystanderSounds.size() == 1
+                                    && bystanderSounds.get(0).getSound().value() == SoundEvents.WOODEN_DOOR_OPEN
+                                    && soundsAt(aConn, center).isEmpty(),
+                            "server replay must exclude the predicting actor and reach the bystander");
                     helper.assertBlockPresent(Blocks.STONE, SUPPORT);
                 })
                 .thenExecute(() -> {
                     BlockPlacement opened = recordsAt(
                             PlacementStorage.of(chunk).blockSnapshot(), center).get(0);
                     aimAt(a, PlacementShape.of(opened).bounds().getCenter());
-                    Optional<Placement> interacted = PlacementService.interact(
-                            level, a, new PlacementInteractRequestPayload(center));
-                    helper.assertTrue(interacted.isPresent(), "the open door must be re-picked and close");
-                    BlockPlacement closedAgain = (BlockPlacement) interacted.get();
+                    int snapshotsBefore = snapshotsFor(level, aConn, chunk.getPos()).size();
+                    BlockPlacement closedAgain = nativeMerge(helper, level, a, chunk, center);
                     boolean lowerOpen = closedAgain.state().getValue(DoorBlock.OPEN);
                     boolean upperOpen = PlacementShape.secondPart(closedAgain.state()).state()
                             .getValue(DoorBlock.OPEN);
@@ -1047,12 +1048,17 @@ public final class PlacementSyncGameTests {
                     helper.assertTrue(
                             closedAgain.center().equals(center) && closedAgain.transform().equals(transform),
                             "closing must retain the exact origin and transform");
-                    List<ClientboundSoundPacket> actorSounds = soundsAt(aConn, center);
+                    assertOnePlacedRecord(helper, aConn, center, closedAgain, 2);
+                    assertOnePlacedRecord(helper, bConn, center, closedAgain, 2);
                     helper.assertTrue(
-                            actorSounds.size() == 2
-                                    && actorSounds.get(1).getSound().value() == SoundEvents.WOODEN_DOOR_CLOSE
-                                    && soundsAt(bConn, center).isEmpty(),
-                            "only the actor must receive the captured vanilla close sound");
+                            snapshotsFor(level, aConn, chunk.getPos()).size() == snapshotsBefore,
+                            "closing must send one record, not another chunk snapshot");
+                    List<ClientboundSoundPacket> bystanderSounds = soundsAt(bConn, center);
+                    helper.assertTrue(
+                            bystanderSounds.size() == 2
+                                    && bystanderSounds.get(1).getSound().value() == SoundEvents.WOODEN_DOOR_CLOSE
+                                    && soundsAt(aConn, center).isEmpty(),
+                            "server replay must exclude the predicting actor for the close sound too");
                 })
                 .thenExecute(() -> {
                     level.getServer().getPlayerList().remove(a);
@@ -1079,18 +1085,18 @@ public final class PlacementSyncGameTests {
         helper.startSequence()
                 .thenIdle(2)
                 .thenExecute(() -> {
+                    helper.setBlock(SUPPORT.above().south(), Blocks.AIR);
+                    // The iron door's two-block bounds are centered on the upper barrier plane.
+                    helper.setBlock(SUPPORT.above().above().south(), Blocks.AIR);
+                    aimAt(player, PlacementShape.of(gate).bounds().getCenter());
                     player.setGameMode(GameType.ADVENTURE);
                     helper.assertTrue(
-                            PlacementService.interact(level, player, new PlacementInteractRequestPayload(center))
-                                    .isEmpty()
+                            nativeUse(helper, level, player, center) == InteractionResult.FAIL
                                     && recordsAt(storage.blockSnapshot(), center).equals(List.of(gate)),
                             "the server must reject interaction when the authoritative mode forbids building");
                     player.setGameMode(GameType.CREATIVE);
 
-                    Optional<Placement> interacted = PlacementService.interact(
-                            level, player, new PlacementInteractRequestPayload(center));
-                    helper.assertTrue(interacted.isPresent(), "the wooden fence gate must open");
-                    BlockPlacement opened = (BlockPlacement) interacted.get();
+                    BlockPlacement opened = nativeMerge(helper, level, player, chunk, center);
                     helper.assertTrue(
                             opened.state().getValue(FenceGateBlock.OPEN)
                                     && opened.state().getValue(FenceGateBlock.FACING) == Direction.NORTH,
@@ -1102,29 +1108,32 @@ public final class PlacementSyncGameTests {
                     storage.remove(opened);
                     BlockPlacement ironDoor = new BlockPlacement(center, Blocks.IRON_DOOR.defaultBlockState());
                     storage.add(ironDoor);
+                    aimAt(player, PlacementShape.of(ironDoor).bounds().getCenter());
                     int soundsBefore = soundsAt(conn, center).size();
                     int snapshotsBefore = snapshotsFor(level, conn, chunk.getPos()).size();
+                    int placedBefore = placedFor(conn, center).size();
                     helper.assertTrue(
-                            PlacementService.interact(level, player, new PlacementInteractRequestPayload(center))
-                                    .isEmpty()
+                            !nativeUse(helper, level, player, center).consumesAction()
                                     && recordsAt(storage.blockSnapshot(), center).equals(List.of(ironDoor)),
                             "an iron door must retain vanilla's cannot-open-by-hand rejection");
                     helper.assertTrue(
                             soundsAt(conn, center).size() == soundsBefore
-                                    && snapshotsFor(level, conn, chunk.getPos()).size() == snapshotsBefore,
-                            "a rejected iron interaction must emit neither sound nor a snapshot");
+                                    && snapshotsFor(level, conn, chunk.getPos()).size() == snapshotsBefore
+                                    && placedFor(conn, center).size() == placedBefore,
+                            "a rejected iron interaction must emit no sound, snapshot or record packet");
 
                     storage.remove(ironDoor);
                     BlockPlacement ironTrapdoor = new BlockPlacement(center, Blocks.IRON_TRAPDOOR.defaultBlockState());
                     storage.add(ironTrapdoor);
+                    aimAt(player, PlacementShape.of(ironTrapdoor).bounds().getCenter());
                     helper.assertTrue(
-                            PlacementService.interact(level, player, new PlacementInteractRequestPayload(center))
-                                    .isEmpty()
+                            !nativeUse(helper, level, player, center).consumesAction()
                                     && recordsAt(storage.blockSnapshot(), center).equals(List.of(ironTrapdoor)),
                             "an iron trapdoor must also remain unchanged");
                     helper.assertTrue(
                             soundsAt(conn, center).size() == soundsBefore
-                                    && snapshotsFor(level, conn, chunk.getPos()).size() == snapshotsBefore,
+                                    && snapshotsFor(level, conn, chunk.getPos()).size() == snapshotsBefore
+                                    && placedFor(conn, center).size() == placedBefore,
                             "the rejected iron trapdoor must have no client side effects");
                 })
                 .thenExecute(() -> level.getServer().getPlayerList().remove(player))
@@ -1145,36 +1154,533 @@ public final class PlacementSyncGameTests {
         BlockPlacement trapdoor = new BlockPlacement(center, closed);
         PlacementStorage storage = PlacementStorage.of(chunk);
         storage.add(trapdoor);
-        ServerPlayer player = login(helper, new CapturingConnection(), profile(), supportAbs, 1.1);
+        CapturingConnection conn = new CapturingConnection();
+        ServerPlayer player = login(helper, conn, profile(), supportAbs, 1.1);
 
         helper.startSequence()
                 .thenIdle(2)
                 .thenExecute(() -> {
-                    Optional<Placement> interacted = PlacementService.interact(
-                            level, player, new PlacementInteractRequestPayload(center));
-                    helper.assertTrue(interacted.isPresent(), "the waterlogged wooden trapdoor must open");
+                    helper.setBlock(SUPPORT.above().south(), Blocks.AIR);
+                    aimAt(player, PlacementShape.of(trapdoor).bounds().getCenter());
+                    int placedBefore = placedFor(conn, center).size();
+                    InteractionResult result = nativeUse(helper, level, player, center);
+                    helper.assertTrue(result == InteractionResult.FAIL, "a scheduled fluid tick must fail the native use");
                     helper.assertTrue(
-                            ((BlockPlacement) interacted.get()).state().getValue(TrapDoorBlock.OPEN)
-                                    && ((BlockPlacement) interacted.get()).state().getValue(TrapDoorBlock.WATERLOGGED),
-                            "the native toggle must change OPEN and retain WATERLOGGED");
+                            recordsAt(storage.blockSnapshot(), center).equals(List.of(trapdoor)),
+                            "the rejected waterlogged trapdoor must retain its exact closed record");
                     helper.assertTrue(
                             level.getBlockState(origin).is(Blocks.STONE)
                                     && !level.getFluidTicks().hasScheduledTick(origin, Fluids.WATER),
                             "capture must preserve the coexisting grid block and suppress the fluid tick");
+                    helper.assertTrue(
+                            placedFor(conn, center).size() == placedBefore,
+                            "a rolled-back interaction must not emit a placement record");
 
-                    BlockPlacement opened = recordsAt(storage.blockSnapshot(), center).get(0);
-                    storage.remove(opened);
                     BlockPlacement stone = new BlockPlacement(center, Blocks.STONE.defaultBlockState());
+                    storage.remove(trapdoor);
                     storage.add(stone);
                     helper.assertTrue(
-                            PlacementService.interact(level, player, new PlacementInteractRequestPayload(center))
-                                    .isEmpty()
+                            !nativeUse(helper, level, player, center).consumesAction()
                                     && recordsAt(storage.blockSnapshot(), center).equals(List.of(stone))
                                     && level.getBlockState(origin).is(Blocks.STONE),
-                            "a non-openable placement and the coexisting grid block must both stay unchanged");
+                            "a non-interactive placement and the coexisting grid block must both stay unchanged");
                 })
                 .thenExecute(() -> level.getServer().getPlayerList().remove(player))
                 .thenSucceed();
+    }
+
+    @GameTest(template = STRUCTURE, timeoutTicks = 200)
+    public static void native_flower_pot_replaces_state_and_returns_flower(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos supportAbs = helper.absolutePos(SUPPORT);
+        PlacementPos center = aboveCenter(supportAbs);
+        BlockPos origin = center.blockPos();
+        LevelChunk chunk = loadedChunk(helper, center);
+        PlacementStorage storage = PlacementStorage.of(chunk);
+        BlockPlacement emptyPot = new BlockPlacement(center, Blocks.FLOWER_POT.defaultBlockState());
+        storage.add(emptyPot);
+        BlockState coexisting = Blocks.WHITE_CARPET.defaultBlockState();
+        level.setBlockAndUpdate(origin, coexisting);
+
+        CapturingConnection aConn = new CapturingConnection();
+        CapturingConnection bConn = new CapturingConnection();
+        ServerPlayer a = login(helper, aConn, profile(), supportAbs, EYE_OFFSET);
+        a.setGameMode(GameType.SURVIVAL);
+        ServerPlayer b = loginBystander(helper, bConn, supportAbs);
+
+        helper.startSequence()
+                .thenIdle(2)
+                .thenExecute(() -> {
+                    helper.setBlock(SUPPORT.above().south(), Blocks.AIR);
+                    aimAt(a, PlacementShape.of(emptyPot).bounds().getCenter());
+                    int aSnapshotsBefore = snapshotsFor(level, aConn, chunk.getPos()).size();
+                    int bSnapshotsBefore = snapshotsFor(level, bConn, chunk.getPos()).size();
+
+                    a.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.POPPY, 2));
+                    BlockPlacement potted = nativeMerge(helper, level, a, chunk, center);
+                    helper.assertTrue(
+                            potted.state().is(Blocks.POTTED_POPPY)
+                                    && a.getMainHandItem().getCount() == 1,
+                            "survival insertion must select the vanilla potted block and consume one flower");
+                    assertOnePlacedRecord(helper, aConn, center, potted, 1);
+                    assertOnePlacedRecord(helper, bConn, center, potted, 1);
+
+                    a.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+                    BlockPlacement emptied = nativeMerge(helper, level, a, chunk, center);
+                    helper.assertTrue(
+                            emptied.state().is(Blocks.FLOWER_POT)
+                                    && a.getMainHandItem().is(Items.POPPY)
+                                    && a.getMainHandItem().getCount() == 1,
+                            "empty-hand use must restore the empty pot and return its flower");
+                    assertOnePlacedRecord(helper, aConn, center, emptied, 2);
+                    assertOnePlacedRecord(helper, bConn, center, emptied, 2);
+
+                    a.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.STONE, 3));
+                    helper.assertTrue(
+                            nativeUse(helper, level, a, center) == InteractionResult.CONSUME
+                                    && recordsAt(storage.blockSnapshot(), center).equals(List.of(emptied))
+                                    && a.getMainHandItem().getCount() == 3,
+                            "an invalid plant must consume the click while retaining the empty pot and held item");
+                    assertOnePlacedRecord(helper, aConn, center, emptied, 2);
+                    assertOnePlacedRecord(helper, bConn, center, emptied, 2);
+
+                    a.setGameMode(GameType.CREATIVE);
+                    a.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.POPPY, 2));
+                    BlockPlacement creativePotted = nativeMerge(helper, level, a, chunk, center);
+                    helper.assertTrue(
+                            creativePotted.state().is(Blocks.POTTED_POPPY)
+                                    && a.getMainHandItem().getCount() == 2,
+                            "creative insertion must use the same cross-block replacement without consuming");
+                    assertOnePlacedRecord(helper, aConn, center, creativePotted, 3);
+                    assertOnePlacedRecord(helper, bConn, center, creativePotted, 3);
+
+                    a.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+                    BlockPlacement creativeEmptied = nativeMerge(helper, level, a, chunk, center);
+                    helper.assertTrue(
+                            creativeEmptied.state().is(Blocks.FLOWER_POT),
+                            "creative empty-hand use must return to the empty pot");
+                    assertOnePlacedRecord(helper, aConn, center, creativeEmptied, 4);
+                    assertOnePlacedRecord(helper, bConn, center, creativeEmptied, 4);
+                    helper.assertTrue(
+                            snapshotsFor(level, aConn, chunk.getPos()).size() == aSnapshotsBefore
+                                    && snapshotsFor(level, bConn, chunk.getPos()).size() == bSnapshotsBefore,
+                            "each flower-pot transition must sync one record, never a chunk snapshot");
+                    helper.assertTrue(
+                            level.getBlockState(origin).equals(coexisting),
+                            "flower-pot interactions must preserve the coexisting grid block");
+                })
+                .thenExecute(() -> {
+                    level.getServer().getPlayerList().remove(a);
+                    level.getServer().getPlayerList().remove(b);
+                })
+                .thenSucceed();
+    }
+
+    @GameTest(template = STRUCTURE, timeoutTicks = 200)
+    public static void native_candle_empty_hand_extinguishes_without_dirtying_pass(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos supportAbs = helper.absolutePos(SUPPORT);
+        PlacementPos center = aboveCenter(supportAbs);
+        BlockPos origin = center.blockPos();
+        LevelChunk chunk = loadedChunk(helper, center);
+        PlacementStorage storage = PlacementStorage.of(chunk);
+        BlockPlacement lit = new BlockPlacement(
+                center, Blocks.CANDLE.defaultBlockState().setValue(CandleBlock.LIT, true));
+        storage.add(lit);
+        BlockState coexisting = Blocks.WHITE_CARPET.defaultBlockState();
+        level.setBlockAndUpdate(origin, coexisting);
+
+        CapturingConnection aConn = new CapturingConnection();
+        CapturingConnection bConn = new CapturingConnection();
+        ServerPlayer a = login(helper, aConn, profile(), supportAbs, EYE_OFFSET);
+        ServerPlayer b = loginBystander(helper, bConn, supportAbs);
+
+        helper.startSequence()
+                .thenIdle(2)
+                .thenExecute(() -> {
+                    helper.setBlock(SUPPORT.above().south(), Blocks.AIR);
+                    aimAt(a, PlacementShape.of(lit).bounds().getCenter());
+                    int aSnapshotsBefore = snapshotsFor(level, aConn, chunk.getPos()).size();
+                    int bSnapshotsBefore = snapshotsFor(level, bConn, chunk.getPos()).size();
+                    int aSoundsBefore = soundsAt(aConn, center).size();
+                    int bSoundsBefore = soundsAt(bConn, center).size();
+
+                    BlockPlacement extinguished = nativeMerge(helper, level, a, chunk, center);
+                    helper.assertTrue(
+                            !extinguished.state().getValue(CandleBlock.LIT)
+                                    && a.getMainHandItem().isEmpty(),
+                            "empty-hand use must extinguish the candle without changing the held stack");
+                    assertOnePlacedRecord(helper, aConn, center, extinguished, 1);
+                    assertOnePlacedRecord(helper, bConn, center, extinguished, 1);
+                    List<ClientboundSoundPacket> aSounds = soundsAt(aConn, center);
+                    List<ClientboundSoundPacket> bSounds = soundsAt(bConn, center);
+                    helper.assertTrue(
+                            aSounds.size() == aSoundsBefore + 1
+                                    && bSounds.size() == bSoundsBefore + 1
+                                    && aSounds.get(aSounds.size() - 1).getSound().value()
+                                            == SoundEvents.CANDLE_EXTINGUISH
+                                    && bSounds.get(bSounds.size() - 1).getSound().value()
+                                            == SoundEvents.CANDLE_EXTINGUISH,
+                            "the vanilla extinguish sound must reach both nearby clients exactly once");
+
+                    helper.assertTrue(
+                            !nativeUse(helper, level, a, center).consumesAction()
+                                    && recordsAt(storage.blockSnapshot(), center).equals(List.of(extinguished)),
+                            "using an unlit candle with an empty hand must remain a clean PASS");
+                    assertOnePlacedRecord(helper, aConn, center, extinguished, 1);
+                    assertOnePlacedRecord(helper, bConn, center, extinguished, 1);
+                    helper.assertTrue(
+                            soundsAt(aConn, center).size() == aSoundsBefore + 1
+                                    && soundsAt(bConn, center).size() == bSoundsBefore + 1
+                                    && snapshotsFor(level, aConn, chunk.getPos()).size() == aSnapshotsBefore
+                                    && snapshotsFor(level, bConn, chunk.getPos()).size() == bSnapshotsBefore,
+                            "the PASS fallback must emit no extra sound, record or snapshot");
+                    helper.assertTrue(
+                            level.getBlockState(origin).equals(coexisting),
+                            "candle use must preserve the coexisting grid block");
+                })
+                .thenExecute(() -> {
+                    level.getServer().getPlayerList().remove(a);
+                    level.getServer().getPlayerList().remove(b);
+                })
+                .thenSucceed();
+    }
+
+    @GameTest(template = STRUCTURE, timeoutTicks = 200)
+    public static void native_candle_merge_stacks_to_four_and_cap_consumes_nothing(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos supportAbs = helper.absolutePos(SUPPORT);
+        // The candle anchors above the arena barrier lid: that cell sits above every batch
+        // bystander's bounding box (eyes at supportY+1.4), so vanilla's entity-obstruction check
+        // inside BlockItem.place can never flake on the shared random chunk layout, and the
+        // merge ray at lid height crosses only air.
+        BlockPos lid = supportAbs.above().above();
+        PlacementPos center = aboveCenter(lid);
+        BlockPos origin = center.blockPos();
+        LevelChunk chunk = loadedChunk(helper, center);
+        // A real, low-profile grid block coexists in the origin cell; its 1/16 outline stays
+        // below the horizontal merge ray so the placement itself is still the picked target.
+        BlockState coexisting = Blocks.WHITE_CARPET.defaultBlockState();
+
+        CapturingConnection aConn = new CapturingConnection();
+        CapturingConnection bConn = new CapturingConnection();
+        ServerPlayer a = login(helper, aConn, profile(), supportAbs, 4.4);
+        a.setGameMode(GameType.SURVIVAL);
+        ServerPlayer b = loginBystander(helper, bConn, supportAbs);
+        a.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.CANDLE, 10));
+
+        helper.startSequence()
+                .thenIdle(2)
+                .thenExecute(() -> {
+                    HitResult aim = a.pick(a.blockInteractionRange(), 1.0F, false);
+                    helper.assertTrue(
+                            aim instanceof BlockHitResult lidHit && lidHit.getBlockPos().equals(lid),
+                            "expected the downward aim to hit the arena lid, got " + aim);
+                    Optional<Placement> placed = PlacementService.place(
+                            level, a, InteractionHand.MAIN_HAND, 0.0,
+                            PlacementTransform.IDENTITY, PlacementForm.BLOCK);
+                    helper.assertTrue(placed.isPresent(), "the candle free placement was rejected");
+                    helper.assertTrue(
+                            placed.get().center().equals(center),
+                            "expected the candle above the lid at " + center + ", got " + placed.get().center());
+                    helper.assertTrue(
+                            ((BlockPlacement) placed.get()).state().getValue(CandleBlock.CANDLES) == 1,
+                            "the free-placed candle must start at one");
+                    helper.assertTrue(
+                            a.getMainHandItem().getCount() == 9,
+                            "the survival free placement must consume exactly one candle");
+                    int stateId = Block.getId(((BlockPlacement) placed.get()).state());
+                    assertPlacedBroadcast(helper, aConn, center, stateId);
+                    assertPlacedBroadcast(helper, bConn, center, stateId);
+                    helper.assertTrue(
+                            recordsAt(PlacementStorage.of(chunk).blockSnapshot(), center).equals(List.of(placed.get())),
+                            "the free-placed candle must be stored exactly once at its center");
+                    helper.assertTrue(
+                            level.getBlockState(origin).isAir() && level.getBlockState(origin.south()).isAir(),
+                            "the free placement must not materialize a grid block at or beside the origin");
+                    // The real grid block shares the origin cell with the stored candle: the native
+                    // merge must read and write only the virtual state and leave this block untouched.
+                    level.setBlockAndUpdate(origin, coexisting);
+                    helper.assertTrue(
+                            level.getBlockState(origin).equals(coexisting),
+                            "the coexisting grid block must be installed at the origin cell");
+                })
+                .thenExecute(() -> {
+                    helper.assertTrue(
+                            level.getBlockState(origin).equals(coexisting),
+                            "the coexisting grid block must still occupy the origin before the first merge");
+                    BlockPlacement one = recordsAt(PlacementStorage.of(chunk).blockSnapshot(), center).get(0);
+                    // aimAt stands two blocks south at the box center height; the actor's box never
+                    // overlaps the candle shape, and the ray stays inside it as the candles grow.
+                    aimAt(a, PlacementShape.of(one).bounds().getCenter());
+                    for (int candles = 2; candles <= 4; candles++) {
+                        int soundsBefore = soundsAt(aConn, center).size();
+                        int bSoundsBefore = soundsAt(bConn, center).size();
+                        int snapshotsBefore = snapshotsFor(level, aConn, chunk.getPos()).size();
+                        int bSnapshotsBefore = snapshotsFor(level, bConn, chunk.getPos()).size();
+                        BlockPlacement merged = nativeMerge(helper, level, a, chunk, center);
+                        helper.assertTrue(
+                                merged.state().getValue(CandleBlock.CANDLES) == candles,
+                                "the same-item right click must stack the candle to " + candles
+                                        + ", got " + merged.state().getValue(CandleBlock.CANDLES));
+                        helper.assertTrue(
+                                merged.center().equals(center)
+                                        && merged.transform().equals(PlacementTransform.IDENTITY)
+                                        && merged.rememberOutline(),
+                                "the merge must preserve center, transform and the outline marker");
+                        helper.assertTrue(
+                                a.getMainHandItem().getCount() == 10 - candles,
+                                "the survival merge to " + candles + " must consume exactly one candle");
+                        assertOnePlacedRecord(helper, aConn, center, merged, candles);
+                        assertOnePlacedRecord(helper, bConn, center, merged, candles);
+                        helper.assertTrue(
+                                snapshotsFor(level, aConn, chunk.getPos()).size() == snapshotsBefore
+                                        && snapshotsFor(level, bConn, chunk.getPos()).size() == bSnapshotsBefore,
+                                "each merge must send one record without resending a chunk snapshot");
+                        List<ClientboundSoundPacket> bystanderSounds = soundsAt(bConn, center);
+                        helper.assertTrue(
+                                soundsAt(aConn, center).size() == soundsBefore
+                                        && bystanderSounds.size() == bSoundsBefore + 1
+                                        && bystanderSounds.get(bystanderSounds.size() - 1).getSound().value()
+                                                == SoundEvents.CANDLE_PLACE,
+                                "each merge must exclude the predicting actor and replay once to the bystander");
+                    }
+                    helper.assertTrue(
+                            placedFor(aConn, center).size() == 4 && placedFor(bConn, center).size() == 4,
+                            "each candle merge must sync exactly one incremental place payload");
+
+                    // At four candles vanilla canBeReplaced refuses the merge; the native session
+                    // must reject without consuming, writing storage or materializing a grid block.
+                    BlockPlacement four = recordsAt(PlacementStorage.of(chunk).blockSnapshot(), center).get(0);
+                    int soundsBefore = soundsAt(aConn, center).size();
+                    int bSoundsBefore = soundsAt(bConn, center).size();
+                    int snapshotsBefore = snapshotsFor(level, aConn, chunk.getPos()).size();
+                    int bSnapshotsBefore = snapshotsFor(level, bConn, chunk.getPos()).size();
+                    PlacementTargeting.Target target = repickPlacement(helper, level, a, center);
+                    InteractionResult capped = PlacementService.nativeUseItemOn(
+                            a.gameMode, a, level, a.getMainHandItem(), InteractionHand.MAIN_HAND,
+                            target.surfaceHit());
+                    helper.assertTrue(
+                            capped == InteractionResult.FAIL,
+                            "the four-candle cap must preserve vanilla's non-consuming FAIL, got " + capped);
+                    helper.assertTrue(
+                            a.getMainHandItem().getCount() == 6,
+                            "the capped right click must not consume the held candle");
+                    helper.assertTrue(
+                            recordsAt(PlacementStorage.of(chunk).blockSnapshot(), center).equals(List.of(four)),
+                            "the capped placement must stay at four candles");
+                    helper.assertTrue(
+                            soundsAt(aConn, center).size() == soundsBefore
+                                    && soundsAt(bConn, center).size() == bSoundsBefore
+                                    && snapshotsFor(level, aConn, chunk.getPos()).size() == snapshotsBefore
+                                    && snapshotsFor(level, bConn, chunk.getPos()).size() == bSnapshotsBefore,
+                            "the rejected cap must emit neither sound nor a snapshot to any client");
+                    helper.assertTrue(
+                            placedFor(aConn, center).size() == 4 && placedFor(bConn, center).size() == 4,
+                            "the rejected cap must not emit an incremental place payload");
+                    helper.assertTrue(
+                            level.getBlockState(origin).equals(coexisting)
+                                    && level.getBlockState(origin.south()).isAir(),
+                            "the merges and the refused cap must leave the coexisting grid block untouched");
+                    helper.assertBlockPresent(Blocks.BARRIER, SUPPORT.above().above());
+                    helper.assertBlockPresent(Blocks.STONE, SUPPORT);
+                })
+                .thenExecute(() -> {
+                    level.getServer().getPlayerList().remove(a);
+                    level.getServer().getPlayerList().remove(b);
+                })
+                .thenSucceed();
+    }
+
+    @GameTest(template = STRUCTURE, timeoutTicks = 200)
+    public static void native_rotated_slab_merge_uses_local_hit_face(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos supportAbs = helper.absolutePos(SUPPORT);
+        // Same lid-height isolation as the candle test: no batch entity can obstruct the merge.
+        BlockPos lid = supportAbs.above().above();
+        PlacementPos center = aboveCenter(lid);
+        BlockPos origin = center.blockPos();
+        LevelChunk chunk = loadedChunk(helper, center);
+        // A real, low-profile grid block coexists in the origin cell; its 1/16 outline stays
+        // below the horizontal merge ray so the placement itself is still the picked target.
+        BlockState coexisting = Blocks.WHITE_CARPET.defaultBlockState();
+        // Rx(90) maps local UP to world SOUTH, so the lid-top slab's world south face is its local
+        // top face. A bottom slab only merges through a local UP (or upper-half horizontal) click:
+        // feeding the world SOUTH face to BlockItem.place would refuse the merge, so the
+        // double-slab commit below proves the pipeline handed localHit to the vanilla algorithm.
+        PlacementTransform transform =
+                new PlacementTransform(new PlacementRotation(90.0F, 0.0F, 0.0F), 1.0F);
+
+        CapturingConnection aConn = new CapturingConnection();
+        CapturingConnection bConn = new CapturingConnection();
+        ServerPlayer a = login(helper, aConn, profile(), supportAbs, 4.4);
+        a.setGameMode(GameType.SURVIVAL);
+        ServerPlayer b = loginBystander(helper, bConn, supportAbs);
+        a.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.OAK_SLAB, 4));
+
+        helper.startSequence()
+                .thenIdle(2)
+                .thenExecute(() -> {
+                    HitResult aim = a.pick(a.blockInteractionRange(), 1.0F, false);
+                    helper.assertTrue(
+                            aim instanceof BlockHitResult lidHit && lidHit.getBlockPos().equals(lid),
+                            "expected the downward aim to hit the arena lid, got " + aim);
+                    Optional<Placement> placed = PlacementService.place(
+                            level, a, InteractionHand.MAIN_HAND, 0.0, transform, PlacementForm.BLOCK);
+                    helper.assertTrue(placed.isPresent(), "the rotated slab free placement was rejected");
+                    helper.assertTrue(
+                            placed.get().center().equals(center),
+                            "expected the rotated slab above the lid at " + center + ", got " + placed.get().center());
+                    helper.assertTrue(
+                            ((BlockPlacement) placed.get()).state().getValue(SlabBlock.TYPE) == SlabType.BOTTOM,
+                            "the lid-top slab must place as a bottom slab");
+                    helper.assertTrue(
+                            a.getMainHandItem().getCount() == 3,
+                            "the survival free placement must consume exactly one slab");
+                    int stateId = Block.getId(((BlockPlacement) placed.get()).state());
+                    assertPlacedBroadcast(helper, aConn, center, stateId, transform);
+                    assertPlacedBroadcast(helper, bConn, center, stateId, transform);
+                    helper.assertTrue(
+                            recordsAt(PlacementStorage.of(chunk).blockSnapshot(), center).equals(List.of(placed.get())),
+                            "the rotated slab must be stored exactly once at its center");
+                    helper.assertTrue(
+                            level.getBlockState(origin).isAir() && level.getBlockState(origin.south()).isAir(),
+                            "the free placement must not materialize a grid block at or beside the origin");
+                    // The real grid block shares the origin cell with the stored slab: the native
+                    // merge must read and write only the virtual state and leave this block untouched.
+                    level.setBlockAndUpdate(origin, coexisting);
+                    helper.assertTrue(
+                            level.getBlockState(origin).equals(coexisting),
+                            "the coexisting grid block must be installed at the origin cell");
+                })
+                .thenExecute(() -> {
+                    helper.assertTrue(
+                            level.getBlockState(origin).equals(coexisting),
+                            "the coexisting grid block must still occupy the origin before the merge");
+                    // Stand two and a half blocks south at the box center height: the ray crosses
+                    // only air above the arena, and the actor clears the lid edge that aimAt's
+                    // exact two-block offset would clip.
+                    aim(a, supportAbs.getX() + 0.5, lid.getY() + 1.5, supportAbs.getZ() + 2.5, 180.0F, 0.0F);
+                    PlacementTargeting.Target target = repickPlacement(helper, level, a, center);
+                    helper.assertTrue(
+                            target.surfaceHit().getDirection() == Direction.SOUTH,
+                            "the world strike must stay on the SOUTH face, got " + target.surfaceHit().getDirection());
+                    BlockHitResult local = target.localHit();
+                    helper.assertTrue(
+                            local.getDirection() == Direction.UP && local.getBlockPos().equals(origin),
+                            "the inverse-transformed hit must read the local UP face at the origin, got " + local);
+                    Vec3 localPosition = local.getLocation();
+                    helper.assertTrue(
+                            Math.abs(localPosition.x - (origin.getX() + 0.5)) < 1.0E-6
+                                    && Math.abs(localPosition.y - (origin.getY() + 0.5)) < 1.0E-6
+                                    && Math.abs(localPosition.z - (origin.getZ() + 0.5)) < 1.0E-6,
+                            "the local hit must write the in-cell position back at the origin cell, got "
+                                    + localPosition);
+                    int soundsBefore = soundsAt(aConn, center).size();
+                    int bSoundsBefore = soundsAt(bConn, center).size();
+                    int snapshotsBefore = snapshotsFor(level, aConn, chunk.getPos()).size();
+                    int bSnapshotsBefore = snapshotsFor(level, bConn, chunk.getPos()).size();
+                    BlockPlacement merged = nativeMerge(helper, level, a, chunk, center);
+                    helper.assertTrue(
+                            merged.state().getValue(SlabBlock.TYPE) == SlabType.DOUBLE,
+                            "the same-item right click must merge the slab into a double slab");
+                    helper.assertTrue(
+                            merged.center().equals(center) && merged.transform().equals(transform)
+                                    && merged.rememberOutline(),
+                            "the merge must preserve center, transform and the outline marker");
+                    helper.assertTrue(
+                            a.getMainHandItem().getCount() == 2,
+                            "the survival slab merge must consume exactly one slab");
+                    assertOnePlacedRecord(helper, aConn, center, merged, 2);
+                    assertOnePlacedRecord(helper, bConn, center, merged, 2);
+                    helper.assertTrue(
+                            snapshotsFor(level, aConn, chunk.getPos()).size() == snapshotsBefore
+                                    && snapshotsFor(level, bConn, chunk.getPos()).size() == bSnapshotsBefore,
+                            "the merge must send one record without resending a chunk snapshot");
+                    List<ClientboundSoundPacket> bystanderSounds = soundsAt(bConn, center);
+                    helper.assertTrue(
+                            soundsAt(aConn, center).size() == soundsBefore
+                                    && bystanderSounds.size() == bSoundsBefore + 1
+                                    && bystanderSounds.get(bystanderSounds.size() - 1).getSound().value()
+                                            == SoundEvents.WOOD_PLACE,
+                            "the merge must exclude the predicting actor and replay once to the bystander");
+                    helper.assertTrue(
+                            level.getBlockState(origin).equals(coexisting)
+                                    && level.getBlockState(origin.south()).isAir(),
+                            "the merge must leave the coexisting grid block untouched and materialize nothing");
+                    helper.assertBlockPresent(Blocks.BARRIER, SUPPORT.above().above());
+                    helper.assertBlockPresent(Blocks.STONE, SUPPORT);
+                })
+                .thenExecute(() -> {
+                    level.getServer().getPlayerList().remove(a);
+                    level.getServer().getPlayerList().remove(b);
+                })
+                .thenSucceed();
+    }
+
+    /** Re-picks the placement from the player's own ray: the authentication the native entry repeats. */
+    private static PlacementTargeting.Target repickPlacement(
+            GameTestHelper helper, ServerLevel level, ServerPlayer player, PlacementPos center) {
+        HitResult ray = player.pick(player.blockInteractionRange(), 1.0F, false);
+        PlacementTargeting.Target target = PlacementTargeting.pick(level, player, ray).orElse(null);
+        String diagnostics = "";
+        if (target == null) {
+            Placement stored = PlacementStorage.of(loadedChunk(helper, center)).placements().stream()
+                    .filter(placement -> placement.center().equals(center))
+                    .findFirst()
+                    .orElse(null);
+            Vec3 eye = player.getEyePosition();
+            Vec3 pickEye = player.getEyePosition(1.0F);
+            Vec3 view = player.getViewVector(1.0F);
+            Vec3 to = eye.add(view.scale(player.blockInteractionRange()));
+            AABB segment = new AABB(eye, to);
+            diagnostics = "[DEBUG-repick] ray=" + ray + ", eye=" + eye + ", pickEye=" + pickEye
+                    + ", view=" + view + ", range=" + player.blockInteractionRange()
+                    + ", segment=" + segment + ", stored=" + stored;
+            if (stored != null) {
+                PlacementShape shape = PlacementShape.of(stored);
+                diagnostics += ", bounds=" + shape.bounds() + ", intersects=" + shape.intersects(segment)
+                        + ", clip=" + shape.clip(eye, to);
+            }
+        }
+        helper.assertTrue(
+                target != null && target.placement().center().equals(center),
+                "the server re-pick must find the placement at " + center + ", got " + target + diagnostics);
+        return target;
+    }
+
+    private static InteractionResult nativeUse(
+            GameTestHelper helper, ServerLevel level, ServerPlayer player, PlacementPos center) {
+        PlacementTargeting.Target target = repickPlacement(helper, level, player, center);
+        return PlacementService.nativeUseItemOn(
+                player.gameMode, player, level, player.getMainHandItem(), InteractionHand.MAIN_HAND,
+                target.surfaceHit());
+    }
+
+    /** Drives the native server use pipeline and returns the single committed record at the center. */
+    private static BlockPlacement nativeMerge(
+            GameTestHelper helper, ServerLevel level, ServerPlayer player, LevelChunk chunk, PlacementPos center) {
+        InteractionResult result = nativeUse(helper, level, player, center);
+        helper.assertTrue(result.consumesAction(), "the native use at " + center + " must succeed, got " + result);
+        List<BlockPlacement> stored = recordsAt(PlacementStorage.of(chunk).blockSnapshot(), center);
+        helper.assertTrue(stored.size() == 1, "the native use must keep exactly one record at " + center + ", got " + stored);
+        return stored.get(0);
+    }
+
+    private static void assertOnePlacedRecord(
+            GameTestHelper helper,
+            CapturingConnection conn,
+            PlacementPos center,
+            BlockPlacement expected,
+            int expectedCount) {
+        List<PlacementPlacedPayload> placed = placedFor(conn, center);
+        helper.assertTrue(
+                placed.size() == expectedCount,
+                "expected " + expectedCount + " incremental records at " + center + ", got " + placed);
+        helper.assertTrue(
+                placed.get(expectedCount - 1).placement().equals(expected),
+                "the latest incremental record must be the authoritative native state, got "
+                        + placed.get(expectedCount - 1).placement());
     }
 
     private static void assertRejectedPlacement(

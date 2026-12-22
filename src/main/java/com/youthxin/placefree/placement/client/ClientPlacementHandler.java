@@ -35,7 +35,9 @@ public final class ClientPlacementHandler {
         if (chunk == null) {
             return;
         }
-        PlacementStorage.of(chunk).add(placement);
+        // Single-record sync: an existing record at this center updates in place; only a new
+        // center appends, so repeated interactions never stack duplicates.
+        PlacementStorage.of(chunk).addOrReplace(placement);
         markDirty(minecraft, center);
     }
 

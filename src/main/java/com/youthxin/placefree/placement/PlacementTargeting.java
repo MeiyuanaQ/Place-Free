@@ -29,6 +29,24 @@ public final class PlacementTargeting {
         public BlockHitResult surfaceHit() {
             return new BlockHitResult(this.location, Direction.getNearest(this.normal), this.blockPos(), false);
         }
+
+        /**
+         * Origin-cell local hit for the vanilla block algorithms (Slice 1 contract): the world
+         * strike mapped back through the placement's inverse transform, its in-cell position
+         * written at the anchor cell's coordinates and the face snapped to the nearest local
+         * axis. Rotation and scale make this differ from {@link #surfaceHit()}, which stays
+         * world-space for the network packet and world permission checks.
+         */
+        public BlockHitResult localHit() {
+            PlacementShape shape = PlacementShape.of(this.placement);
+            Vec3 local = shape.toBlockLocal(this.location);
+            BlockPos pos = this.blockPos();
+            return new BlockHitResult(
+                    new Vec3(pos.getX() + local.x, pos.getY() + local.y, pos.getZ() + local.z),
+                    Direction.getNearest(shape.toLocalNormal(this.normal)),
+                    pos,
+                    false);
+        }
     }
 
     private PlacementTargeting() {

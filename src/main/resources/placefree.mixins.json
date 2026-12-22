@@ -10,9 +10,11 @@
     "EntityGetterMixin",
     "LevelMixin",
     "LevelTicksMixin",
+    "ServerGamePacketListenerImplMixin",
     "ServerLevelMixin"
   ],
   "client": [
+    "ClientLevelMixin",
     "GameRendererMixin",
     "MinecraftMixin",
     "MultiPlayerGameModeMixin",

@@ -50,6 +50,36 @@ public final class PlacementStorage {
         return removed;
     }
 
+    /**
+     * In-place replacement of one exact record: the replacement keeps the original's index so
+     * insertion order survives native interactions. Only an equal stored record matches; a
+     * missing original leaves the layer untouched and unmarked.
+     */
+    public boolean replace(Placement original, Placement replacement) {
+        int index = this.placements.indexOf(original);
+        if (index < 0) {
+            return false;
+        }
+        this.placements.set(index, replacement);
+        this.chunk.setUnsaved(true);
+        return true;
+    }
+
+    /**
+     * Client single-record upsert: an existing record at the same center is replaced in place,
+     * a new center appends. Repeated placed packets for one cell never stack duplicates.
+     */
+    public void addOrReplace(Placement placement) {
+        for (int i = 0; i < this.placements.size(); i++) {
+            if (this.placements.get(i).center().equals(placement.center())) {
+                this.placements.set(i, placement);
+                this.chunk.setUnsaved(true);
+                return;
+            }
+        }
+        add(placement);
+    }
+
     /** Whether this layer owns any real placement in the target section, without a snapshot. */
     public boolean hasPlacementsInSection(int sectionX, int sectionY, int sectionZ) {
         int unitsPerSection = PlacementPos.UNITS_PER_BLOCK * net.minecraft.core.SectionPos.SECTION_SIZE;

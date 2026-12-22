@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.youthxin.placefree.testsupport.NeoForgeTestBootstrap;
 import java.util.List;
 import java.util.Optional;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.Blocks;
@@ -19,6 +20,7 @@ import net.minecraft.world.level.block.state.properties.BedPart;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.BooleanOp;
 import net.minecraft.world.phys.shapes.Shapes;
@@ -32,6 +34,8 @@ import org.junit.jupiter.api.Test;
  * per-axis half extents plus a local center offset; every unit-cube expectation is unchanged.
  * Issue 12 adds the scale combinations: scaled support, scale-rotation-depth composition,
  * scaled-face clipping and the scaled offset box.
+ * Slice 1 adds the inverse mapping to origin-cell local coordinates (toBlockLocal /
+ * toLocalNormal) and Target.localHit's write-back at the anchor cell.
  * Position quantization runs on the 1/64 lattice while collision sampling stays 1/16.
  * Every expected number is hand-computed from the transform, never from the production math.
  */
@@ -640,6 +644,196 @@ class PlacementShapeTest {
         assertEquals(UNIT_CUBE, PlacementShape.LocalBox.of(Blocks.STONE.defaultBlockState()));
         // Default OAK_SLAB is TYPE=BOTTOM: box(0,0,0,16,8,16) -> the bottom-half box.
         assertEquals(BOTTOM_HALF, PlacementShape.LocalBox.of(Blocks.OAK_SLAB.defaultBlockState()));
+    }
+
+    @Test
+    void identityTransformMapsWorldPointsAndNormalsToCellLocal() {
+        PlacementShape shape = PlacementShape.of(CENTER, PlacementTransform.IDENTITY, UNIT_CUBE);
+
+        // CENTER anchors cell (0,0,0) at its center (0.5,0.5,0.5): the anchor is the cell
+        // center, corners stay corners, and an in-cell aim keeps its fractional position.
+        assertEquals(new Vec3(0.5, 0.5, 0.5), shape.toBlockLocal(new Vec3(0.5, 0.5, 0.5)));
+        assertEquals(new Vec3(0.0, 0.0, 0.0), shape.toBlockLocal(new Vec3(0.0, 0.0, 0.0)));
+        assertEquals(new Vec3(1.0, 1.0, 1.0), shape.toBlockLocal(new Vec3(1.0, 1.0, 1.0)));
+        assertEquals(new Vec3(0.25, 0.75, 0.125), shape.toBlockLocal(new Vec3(0.25, 0.75, 0.125)));
+        assertEquals(new Vec3(0.0, 1.0, 0.0), shape.toLocalNormal(new Vec3(0.0, 1.0, 0.0)));
+        assertEquals(new Vec3(-1.0, 0.0, 0.0), shape.toLocalNormal(new Vec3(-1.0, 0.0, 0.0)));
+    }
+
+    @Test
+    void yawRotationMapsTheStruckFaceAndAimBackToTheirLocalAxes() {
+        PlacementShape shape = PlacementShape.of(CENTER, YAW45, UNIT_CUBE);
+
+        // Yaw 45 maps local +X to (c,0,-s), c=s=COS45. The world point anchor + 0.5*(c,0,-s)
+        // sits on the rotated +X face: R^T recovers the displacement (0.5,0,0) -> (1,0.5,0.5).
+        Vec3 face = shape.toBlockLocal(new Vec3(0.5 + 0.5 * COS45, 0.5, 0.5 - 0.5 * COS45));
+        assertEquals(1.0, face.x, 1.0E-6);
+        assertEquals(0.5, face.y, 1.0E-6);
+        assertEquals(0.5, face.z, 1.0E-6);
+        // A general in-cell aim, forward-rotated by hand: R·(0.25,-0.25,0.125) =
+        // (0.25c+0.125s, -0.25, -0.25s+0.125c); the inverse must return (0.75,0.25,0.625).
+        Vec3 aim = shape.toBlockLocal(new Vec3(
+                0.5 + 0.25 * COS45 + 0.125 * COS45, 0.25, 0.5 - 0.25 * COS45 + 0.125 * COS45));
+        assertEquals(0.75, aim.x, 1.0E-6);
+        assertEquals(0.25, aim.y, 1.0E-6);
+        assertEquals(0.625, aim.z, 1.0E-6);
+        // The rotated -X face normal (-c,0,c) is the local -X axis; yaw leaves UP untouched.
+        Vec3 localNormal = shape.toLocalNormal(new Vec3(-COS45, 0.0, COS45));
+        assertEquals(-1.0, localNormal.x, 1.0E-6);
+        assertEquals(0.0, localNormal.y, 1.0E-6);
+        assertEquals(0.0, localNormal.z, 1.0E-6);
+        assertEquals(new Vec3(0.0, 1.0, 0.0), shape.toLocalNormal(new Vec3(0.0, 1.0, 0.0)));
+    }
+
+    @Test
+    void nonUnitScaleDividesTheDisplacementBeforeTheCellShift() {
+        PlacementShape half = PlacementShape.of(CENTER, HALF, UNIT_CUBE);
+
+        // Scale 0.5 shrinks the unit cube to [0.25,0.75]: the world +X face 0.75 is the local
+        // face 1, and the aim z=0.625 doubles its distance from the center: 0.5+0.125/0.5=0.75.
+        Vec3 face = half.toBlockLocal(new Vec3(0.75, 0.5, 0.625));
+        assertEquals(1.0, face.x, 1.0E-9);
+        assertEquals(0.5, face.y, 1.0E-9);
+        assertEquals(0.75, face.z, 1.0E-9);
+        assertEquals(new Vec3(0.0, 0.0, 0.0), half.toBlockLocal(new Vec3(0.25, 0.25, 0.25)));
+        // Scale 2 grows the cube to [-0.5,1.5]: the far world face 1.5 is still local face 1.
+        PlacementShape doubled = PlacementShape.of(
+                CENTER, new PlacementTransform(PlacementRotation.IDENTITY, 2.0F), UNIT_CUBE);
+        Vec3 far = doubled.toBlockLocal(new Vec3(1.5, -0.5, 0.5));
+        assertEquals(1.0, far.x, 1.0E-9);
+        assertEquals(0.0, far.y, 1.0E-9);
+        assertEquals(0.5, far.z, 1.0E-9);
+        // Normals carry direction only: the scale never divides them.
+        assertEquals(new Vec3(0.0, 1.0, 0.0), half.toLocalNormal(new Vec3(0.0, 1.0, 0.0)));
+    }
+
+    @Test
+    void rotationAndScaleComposeInTheInverseMapping() {
+        PlacementTransform halfYaw = new PlacementTransform(new PlacementRotation(0.0F, 45.0F, 0.0F), 0.5F);
+        PlacementShape shape = PlacementShape.of(CENTER, halfYaw, UNIT_CUBE);
+
+        // The scaled rotated +X face sits at anchor + 0.25*(c,0,-s): inverse rotation gives
+        // (0.25,0,0), inverse scale doubles it to (0.5,0,0) -> cell-local (1,0.5,0.5).
+        Vec3 face = shape.toBlockLocal(new Vec3(0.5 + 0.25 * COS45, 0.5, 0.5 - 0.25 * COS45));
+        assertEquals(1.0, face.x, 1.0E-6);
+        assertEquals(0.5, face.y, 1.0E-6);
+        assertEquals(0.5, face.z, 1.0E-6);
+        Vec3 localNormal = shape.toLocalNormal(new Vec3(COS45, 0.0, -COS45));
+        assertEquals(1.0, localNormal.x, 1.0E-6);
+        assertEquals(0.0, localNormal.y, 1.0E-6);
+        assertEquals(0.0, localNormal.z, 1.0E-6);
+    }
+
+    @Test
+    void localHitKeepsTheIdentityStrikeAtTheOriginCell() {
+        // Anchor (2.5,1.5,-2.5) centers cell (2,1,-3). An identity strike on the top face keeps
+        // its world numbers; the hit is reported at the origin cell with the UP face.
+        BlockPlacement placement = new BlockPlacement(
+                new PlacementPos(160, 96, -160), Blocks.STONE.defaultBlockState());
+        PlacementTargeting.Target target = new PlacementTargeting.Target(
+                placement, new Vec3(2.25, 2.0, -2.75), new Vec3(0.0, 1.0, 0.0), 1.0);
+
+        BlockHitResult local = target.localHit();
+
+        assertEquals(new BlockPos(2, 1, -3), local.getBlockPos());
+        assertEquals(Direction.UP, local.getDirection());
+        assertEquals(new Vec3(2.25, 2.0, -2.75), local.getLocation());
+        assertFalse(local.isInside());
+        // surfaceHit stays world-space; the numbers coincide only because the transform is identity.
+        assertEquals(new Vec3(2.25, 2.0, -2.75), target.surfaceHit().getLocation());
+    }
+
+    @Test
+    void localHitRecoversTheLocalFaceAndInCellAimUnderRotation() {
+        BlockPlacement placement = new BlockPlacement(CENTER, Blocks.STONE.defaultBlockState(), YAW45);
+        // The yaw-45 -X face strike at world z=0.7: the plane equation gives x = 0.7 - 0.5/c.
+        // R^T of the displacement (0.2-0.5/c, 0, 0.2) is (-0.5, 0, 0.4c-0.5), so the cell-local
+        // point is (0, 0.5, 0.4c) and the struck face is local WEST, not a world-snapped diagonal.
+        Vec3 worldHit = new Vec3(0.7 - 0.5 / COS45, 0.5, 0.7);
+        PlacementTargeting.Target target = new PlacementTargeting.Target(
+                placement, worldHit, new Vec3(-COS45, 0.0, COS45), 1.0);
+
+        BlockHitResult local = target.localHit();
+
+        assertEquals(new BlockPos(0, 0, 0), local.getBlockPos());
+        assertEquals(Direction.WEST, local.getDirection());
+        assertEquals(0.0, local.getLocation().x, 1.0E-6);
+        assertEquals(0.5, local.getLocation().y, 1.0E-6);
+        assertEquals(0.4 * COS45, local.getLocation().z, 1.0E-6);
+        assertFalse(local.isInside());
+        // The surface hit keeps the world point untouched.
+        assertEquals(worldHit, target.surfaceHit().getLocation());
+    }
+
+    @Test
+    void localHitInverseScalesTheFaceAndTheInCellAim() {
+        BlockPlacement placement = new BlockPlacement(CENTER, Blocks.STONE.defaultBlockState(), HALF);
+        // Scale 0.5: the world +X face at 0.75 is the local face 1, and the world aim z=0.625
+        // becomes 0.75 in-cell. The origin cell keeps the EAST face.
+        PlacementTargeting.Target target = new PlacementTargeting.Target(
+                placement, new Vec3(0.75, 0.5, 0.625), new Vec3(1.0, 0.0, 0.0), 1.0);
+
+        BlockHitResult local = target.localHit();
+
+        assertEquals(new BlockPos(0, 0, 0), local.getBlockPos());
+        assertEquals(Direction.EAST, local.getDirection());
+        assertEquals(new Vec3(1.0, 0.5, 0.75), local.getLocation());
+        assertFalse(local.isInside());
+        // surfaceHit keeps the shrunken world face instead of the local one.
+        assertEquals(new Vec3(0.75, 0.5, 0.625), target.surfaceHit().getLocation());
+        assertEquals(Direction.EAST, target.surfaceHit().getDirection());
+    }
+
+    @Test
+    void localHitWritesBackAtTheOriginCellForARotatedOffCenterAnchor() {
+        // Anchor (2.5,1.5,-2.5) centers cell (2,1,-3). The rotated +X face point
+        // anchor + 0.5*(c,0,-s) maps to local (1,0.5,0.5), written at the origin cell as
+        // (3,1.5,-2.5) — not at the world strike (2.5+0.5c, 1.5, -2.5-0.5s).
+        BlockPlacement placement = new BlockPlacement(
+                new PlacementPos(160, 96, -160), Blocks.STONE.defaultBlockState(), YAW45);
+        Vec3 worldHit = new Vec3(2.5 + 0.5 * COS45, 1.5, -2.5 - 0.5 * COS45);
+        PlacementTargeting.Target target = new PlacementTargeting.Target(
+                placement, worldHit, new Vec3(COS45, 0.0, -COS45), 1.0);
+
+        BlockHitResult local = target.localHit();
+
+        assertEquals(new BlockPos(2, 1, -3), local.getBlockPos());
+        assertEquals(Direction.EAST, local.getDirection());
+        assertEquals(3.0, local.getLocation().x, 1.0E-6);
+        assertEquals(1.5, local.getLocation().y, 1.0E-6);
+        assertEquals(-2.5, local.getLocation().z, 1.0E-6);
+        assertFalse(local.isInside());
+    }
+
+    @Test
+    void blockWorldFeedbackRoundTripsRotatedScaledCellPosition() {
+        PlacementTransform halfYaw = new PlacementTransform(new PlacementRotation(0.0F, 45.0F, 0.0F), 0.5F);
+        PlacementShape shape = PlacementShape.of(CENTER, halfYaw, UNIT_CUBE);
+        Vec3 local = new Vec3(0.75, 0.25, 0.625);
+
+        Vec3 world = shape.toBlockWorld(local);
+
+        // Scale the displacement by 0.5, then yaw it: R·(0.125,-0.125,0.0625) =
+        // (0.1875c,-0.125,-0.0625c), relative to anchor (0.5,0.5,0.5).
+        assertEquals(0.5 + 0.1875 * COS45, world.x, 1.0E-6);
+        assertEquals(0.375, world.y, 1.0E-6);
+        assertEquals(0.5 - 0.0625 * COS45, world.z, 1.0E-6);
+        Vec3 roundTrip = shape.toBlockLocal(world);
+        assertEquals(local.x, roundTrip.x, 1.0E-6);
+        assertEquals(local.y, roundTrip.y, 1.0E-6);
+        assertEquals(local.z, roundTrip.z, 1.0E-6);
+    }
+
+    @Test
+    void worldFeedbackDirectionRotatesWithoutApplyingScale() {
+        PlacementTransform halfYaw = new PlacementTransform(new PlacementRotation(0.0F, 45.0F, 0.0F), 0.5F);
+        PlacementShape shape = PlacementShape.of(CENTER, halfYaw, UNIT_CUBE);
+
+        Vec3 velocity = shape.toWorldDirection(new Vec3(1.0, 0.25, 0.0));
+
+        assertEquals(COS45, velocity.x, 1.0E-6);
+        assertEquals(0.25, velocity.y, 1.0E-6);
+        assertEquals(-COS45, velocity.z, 1.0E-6);
     }
 
     private static void assertVoxelizedTilt(PlacementShape shape, AABB emptyCorner) {
