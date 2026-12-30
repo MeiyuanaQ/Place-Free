@@ -222,6 +222,16 @@ public final class PlacementClientAttack {
         return true;
     }
 
+    /** Start a new physical attack press before NeoForge emits its input event. */
+    public static void beginAttack() {
+        BREAK_STATE.beginAttack();
+    }
+
+    /** Whether item retrieval already consumed this press and must protect its held continuation. */
+    public static boolean ownsAttackPress() {
+        return BREAK_STATE.ownsAttackPress();
+    }
+
     /** Client tick for the legacy item-placement path only; vanilla owns every block tick. */
     public static void tick(Minecraft minecraft) {
         if (!ensureTracked(minecraft)) {

@@ -22,7 +22,6 @@ import java.util.function.IntFunction;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.LevelRenderer;
-import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.BlockRenderDispatcher;
 import net.minecraft.client.renderer.block.ModelBlockRenderer;
@@ -76,18 +75,16 @@ public final class PlacementSectionRenderer {
             boolean local = placement.center().sectionPos().equals(section);
             hasLocal |= local;
             if (placement instanceof BlockPlacement block) {
-                combined.add(new RenderablePlacement(block, PlacementRenderPreparation.modelFor(block, dispatcher), null, local));
+                combined.add(new RenderablePlacement(
+                        block, PlacementRenderPreparation.modelFor(block, dispatcher), null, null, local));
             } else if (placement instanceof ItemPlacement item) {
                 if (item.geometry() != null) {
-                    // The measured snapshot is drawn by the local model path on the build worker;
-                    // no quad snapshot is needed. Only the center section draws it (see
-                    // drawsMeasuredItem); halo entries join the winner order, which this path
-                    // does not participate in (S2 may wrap its output).
-                    combined.add(new RenderablePlacement(item, null, null, local));
+                    ItemModelSnapshot snapshot = local ? ItemModelEngine.captureNormalized(item, level) : null;
+                    combined.add(new RenderablePlacement(item, null, null, snapshot, local));
                 } else {
                     ItemVisuals visuals = PlacementRenderPreparation.captureItem(item, level);
                     if (visuals != null) {
-                        combined.add(new RenderablePlacement(item, null, visuals, local));
+                        combined.add(new RenderablePlacement(item, null, visuals, null, local));
                     }
                 }
             }
@@ -95,15 +92,14 @@ public final class PlacementSectionRenderer {
         if (!hasLocal) {
             return;
         }
-        event.addRenderer(context -> render(dispatcher, combined, sectionOrigin, context, level));
+        event.addRenderer(context -> render(dispatcher, combined, sectionOrigin, context));
     }
 
     private static void render(
             BlockRenderDispatcher dispatcher,
             List<RenderablePlacement> renderables,
             BlockPos sectionOrigin,
-            AddSectionGeometryEvent.SectionRenderingContext context,
-            ClientLevel level) {
+            AddSectionGeometryEvent.SectionRenderingContext context) {
         BlockAndTintGetter region = context.getRegion();
         Function<BlockPos, VoxelShape> occluderShape = pos -> {
             BlockState occluder = region.getBlockState(pos);
@@ -117,7 +113,7 @@ public final class PlacementSectionRenderer {
             } else if (renderable.placement() instanceof ItemPlacement placement) {
                 renderItem(
                         dispatcher, renderable, placement, region, sectionOrigin, context, index,
-                        occluderShape, level);
+                        occluderShape);
             }
         }
     }
@@ -220,10 +216,11 @@ public final class PlacementSectionRenderer {
             BlockPos sectionOrigin,
             AddSectionGeometryEvent.SectionRenderingContext context,
             PlacementCoplanarCulling.Index index,
-            Function<BlockPos, VoxelShape> occluderShape,
-            ClientLevel level) {
+            Function<BlockPos, VoxelShape> occluderShape) {
         if (drawsMeasuredItem(placement, renderable.local())) {
-            renderMeasuredItem(placement, region, sectionOrigin, context, level);
+            if (renderable.snapshot() != null) {
+                renderMeasuredItem(renderable.snapshot(), placement, region, sectionOrigin, context);
+            }
             return;
         }
         ItemVisuals visuals = renderable.visuals();
@@ -285,47 +282,34 @@ public final class PlacementSectionRenderer {
 
 
     /**
-     * Bakes an item placement whose local box is a measured local model snapshot. The model is drawn
-     * by {@link ItemModelEngine} at the same anchor, rotation and {@code unit * scale} the
-     * geometry collides at. Unlike the legacy quad path this output does not participate in the
-     * coplanar winner index: {@code ItemModelShape.draw} emits through the item renderer, so no
-     * per-quad wrapper is available here (S2 may add one around its output). The legacy path keeps
-     * its clipping and registration unchanged.
+     * Replays client-thread vertices at the measured anchor. The captured geometry already includes
+     * {@code geometry.unit()}, so only placement rotation and player-controlled scale remain here.
+     * Lighting is sampled afresh from the worker-safe section region on every rebuild.
      */
     private static void renderMeasuredItem(
+            ItemModelSnapshot snapshot,
             ItemPlacement placement,
             BlockAndTintGetter region,
             BlockPos sectionOrigin,
-            AddSectionGeometryEvent.SectionRenderingContext context,
-            ClientLevel level) {
+            AddSectionGeometryEvent.SectionRenderingContext context) {
         PlacementPos center = placement.center();
         PlacementLightingRegion lighting = new PlacementLightingRegion(
                 region, center, placement.transform(), placement.localBox());
         int light = LevelRenderer.getLightColor(lighting, center.blockPos());
-        MultiBufferSource buffers = type -> measuredItemBuffer(context, type);
-        context.getPoseStack().pushPose();
+        PoseStack pose = context.getPoseStack();
+        pose.pushPose();
         try {
-            context.getPoseStack().translate(
+            pose.translate(
                     center.blockX() - sectionOrigin.getX(),
                     center.blockY() - sectionOrigin.getY(),
                     center.blockZ() - sectionOrigin.getZ());
-            ItemModelEngine.draw(
-                    placement, context.getPoseStack(), buffers, light, level, PlacementRenderPreparation.ITEM_MODEL_SEED);
+            pose.mulPose(placement.transform().toQuaternion());
+            float scale = placement.transform().scale();
+            pose.scale(scale, scale, scale);
+            snapshot.render(pose, light, context::getOrCreateChunkBuffer);
         } finally {
-            context.getPoseStack().popPose();
+            pose.popPose();
         }
-    }
-
-    /** Chunk meshes only accept chunk render types; glint has no chunk representation. */
-    private static VertexConsumer measuredItemBuffer(
-            AddSectionGeometryEvent.SectionRenderingContext context, RenderType type) {
-        if (PlacementRenderTypes.isGlint(type)) {
-            return DiscardVertexConsumer.INSTANCE;
-        }
-        if (PlacementRenderTypes.isTranslucent(type)) {
-            return context.getOrCreateChunkBuffer(RenderType.translucent());
-        }
-        return context.getOrCreateChunkBuffer(RenderType.cutout());
     }
 
     /** Synthetic state only supplies tint/offset/emission hooks to vanilla tessellation. */
@@ -335,6 +319,7 @@ public final class PlacementSectionRenderer {
             Placement placement,
             @Nullable BakedModel model,
             @Nullable ItemVisuals visuals,
+            @Nullable ItemModelSnapshot snapshot,
             boolean local) {
     }
 

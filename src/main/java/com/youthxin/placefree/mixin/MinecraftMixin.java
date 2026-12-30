@@ -10,7 +10,9 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
  * Supplies a placement's state during vanilla attack branches and routes right-click through the
@@ -18,6 +20,11 @@ import org.spongepowered.asm.mixin.injection.Redirect;
  */
 @Mixin(Minecraft.class)
 public abstract class MinecraftMixin {
+    @Inject(method = "startAttack", at = @At("HEAD"))
+    private void placefree$beginAttack(CallbackInfoReturnable<Boolean> cir) {
+        PlacementClientAttack.beginAttack();
+    }
+
     @Redirect(
             method = "startUseItem",
             at = @At(

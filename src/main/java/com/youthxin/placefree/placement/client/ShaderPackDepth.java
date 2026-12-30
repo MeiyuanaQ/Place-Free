@@ -12,9 +12,9 @@ import org.lwjgl.system.MemoryStack;
 
 /**
  * Saves the entity-pass depth for a gizmo drawn after a shader pack's final pass. Iris's final
- * pass leaves hand depth behind, and the vanilla hand prologue clears depth again; restoring the
- * entity depth before the overlay prevents either state from cutting holes in the gizmo. Iris API
- * access is reflective so vanilla and installations without Iris never load an Iris class.
+ * pass leaves hand depth behind, and the vanilla hand prologue clears depth again; the entity depth
+ * is restored before the overlay. The gizmo's render type disables depth testing separately. Iris
+ * API access is reflective so vanilla and installations without Iris never load an Iris class.
  */
 final class ShaderPackDepth {
     @Nullable private static final Object IRIS_API;

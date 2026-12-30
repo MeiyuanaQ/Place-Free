@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check tracked text files: final newline, and no direct Bootstrap.bootStrap() calls in tests.
+"""Check text files: final newline, test bootstrap calls, and canonical placefree terminology.
 
 NeoForge unit tests must initialize through NeoForgeTestBootstrap.bootstrap(); a direct
 Bootstrap.bootStrap() statement anywhere else in the test tree is a mechanical error (it is
@@ -37,6 +37,25 @@ TEXT_NAMES = {".editorconfig", ".gitattributes", ".gitignore", "gradlew"}
 
 BOOTSTRAP_HELPER = Path("src/test/java/com/youthxin/placefree/testsupport/NeoForgeTestBootstrap.java")
 BOOTSTRAP_CALL = re.compile(r"\bBootstrap\s*\.\s*bootStrap\s*\(\s*\)")
+TERM_ALIASES = {
+    "自由放置": ("离网放置", "随意放置", "自由模式"),
+    "放置物": ("展示物", "离网方块"),
+    "方块放置物": ("自由方块",),
+    "物品放置物": ("展示物品", "存储实体"),
+    "轮廓": ("涂蜡轮廓", "waxed outline", "幽灵放置", "残影", "临时轮廓"),
+    "原点格": ("宿主格",),
+    "翻滚": ("旋转Z",),
+    "人工视觉确认": ("AI 看图确认", "无报错即视觉通过"),
+    "测试通过": ("启动成功即通过", "无报错即通过"),
+    "实机测试": ("AI 看图测试", "用户存档测试"),
+    "视觉检查项": ("截图断言", "画面自动验收"),
+}
+STANDING_MARKDOWN = (
+    Path("AGENTS.md"),
+    Path("CODING_STANDARDS.md"),
+    Path("GLOSSARY.md"),
+    Path("物品形态选中轮廓_PLAN.md"),
+)
 
 
 def missing_final_newline(path: Path) -> bool:
@@ -110,13 +129,32 @@ def bootstrap_failures(relative: Path, source: str) -> list:
     ]
 
 
-def main() -> int:
-    tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
+def terminology_failures(relative: Path, source: str) -> list:
+    if relative.suffix != ".md":
+        return []
     failures = []
-    for raw_name in tracked.split(b"\0"):
-        if not raw_name:
-            continue
-        relative = Path(os.fsdecode(raw_name))
+    for line_number, line in enumerate(source.splitlines(), 1):
+        for canonical, aliases in TERM_ALIASES.items():
+            for alias in aliases:
+                pattern = rf"(?<![A-Za-z]){re.escape(alias)}(?![A-Za-z])"
+                if re.search(pattern, line, re.IGNORECASE):
+                    failures.append(f"{relative}:{line_number}: use {canonical}, not {alias}")
+    return failures
+
+
+def candidate_files() -> set[Path]:
+    tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
+    files = {Path(os.fsdecode(raw_name)) for raw_name in tracked.split(b"\0") if raw_name}
+    files.update(path for path in STANDING_MARKDOWN if (ROOT / path).is_file())
+    docs = ROOT / "docs"
+    if docs.is_dir():
+        files.update(path.relative_to(ROOT) for path in docs.rglob("*.md") if path.is_file())
+    return files
+
+
+def main() -> int:
+    failures = []
+    for relative in sorted(candidate_files()):
         if relative.parts[0] == "reference":
             continue  # Preserve third-party reference snapshots byte-for-byte.
         path = ROOT / relative
@@ -128,6 +166,8 @@ def main() -> int:
             failures.append(f"{relative}: missing final newline")
         if path.suffix == ".java":
             failures.extend(bootstrap_failures(relative, path.read_text(encoding="utf-8")))
+        if path.suffix == ".md":
+            failures.extend(terminology_failures(relative, path.read_text(encoding="utf-8")))
 
     for failure in failures:
         print(failure)

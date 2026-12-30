@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for scripts/check_text.py: the final-newline rule and the NeoForge bootstrap rule.
+"""Tests for scripts/check_text.py: newline, NeoForge bootstrap, and terminology rules.
 
-Synthetic Java fixtures and temporary git repos only; no game, Gradle, CI or network is
+Synthetic fixtures and temporary git repos only; no game, Gradle, CI or network is
 touched. Run with:
     python3 -m unittest scripts.test_check_text -v
 """
@@ -98,6 +98,28 @@ class BootstrapRuleCase(unittest.TestCase):
     def test_any_java_in_the_test_tree_is_covered(self):
         relative = Path("src/test/resources/snippet.java")
         self.assertEqual(len(check_text.bootstrap_failures(relative, DIRECT_CALL_TEST)), 1)
+
+
+class TerminologyRuleCase(unittest.TestCase):
+    def test_every_registered_alias_is_rejected(self):
+        self.assertEqual(len(check_text.TERM_ALIASES), 11)
+        for canonical, aliases in check_text.TERM_ALIASES.items():
+            for alias in aliases:
+                with self.subTest(canonical=canonical, alias=alias):
+                    failures = check_text.terminology_failures(Path("GLOSSARY.md"), alias + "\n")
+                    self.assertTrue(any(f"use {canonical}, not {alias}" in failure for failure in failures))
+
+    def test_canonical_terms_and_english_substrings_pass(self):
+        source = "自由放置、放置物、人工视觉确认\nyawning pitcher rolling\n"
+        self.assertEqual(check_text.terminology_failures(Path("GLOSSARY.md"), source), [])
+
+    def test_non_markdown_is_out_of_scope(self):
+        self.assertEqual(check_text.terminology_failures(Path("Example.java"), "yaw\n"), [])
+
+    def test_line_numbers_and_case_insensitive_aliases(self):
+        failures = check_text.terminology_failures(Path("docs/agents/domain.md"), "ok\nWAXED OUTLINE\n")
+        self.assertEqual(len(failures), 1)
+        self.assertIn("docs/agents/domain.md:2: use 轮廓", failures[0])
 
 
 class NewlineRuleCase(unittest.TestCase):

@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import javax.annotation.Nullable;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.ItemBlockRenderTypes;
@@ -19,6 +20,7 @@ import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.BakedModel;
+import net.minecraft.client.resources.model.SimpleBakedModel;
 import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.item.BlockItem;
@@ -188,6 +190,20 @@ final class ItemModelShape {
             points.accept(used.min);
             points.accept(used.max);
         }
+    }
+
+    BakedModel model() {
+        return model;
+    }
+
+    boolean hasGeneratedSpriteSides() {
+        return block == null && !custom && !model.isGui3d();
+    }
+
+    /** Only resolved vanilla baked item models are stable enough for a cross-section snapshot cache. */
+    @Nullable
+    BakedModel cacheableItemModel() {
+        return block == null && !custom && model.getClass() == SimpleBakedModel.class ? model : null;
     }
 
     /** Whether the item can be flattened into a shadow: what an entity renderer draws is on textures of its own. */

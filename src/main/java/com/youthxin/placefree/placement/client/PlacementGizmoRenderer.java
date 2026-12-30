@@ -17,6 +17,7 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fStack;
+import org.lwjgl.opengl.GL11;
 
 /**
  * The GLOBAL selection gizmo in Axiom's line style: center wire cube, three world-axis lines
@@ -55,6 +56,13 @@ public final class PlacementGizmoRenderer {
                     RenderSystem.lineWidth(1.0F);
                 }
             };
+    static final RenderStateShard.DepthTestStateShard GIZMO_DEPTH_TEST =
+            new RenderStateShard.DepthTestStateShard("<=", GL11.GL_LEQUAL) {
+                @Override
+                public void setupRenderState() {
+                    RenderSystem.disableDepthTest();
+                }
+            };
     private static final RenderType GIZMO_LINES = RenderType.create(
             "placefree_gizmo_lines",
             DefaultVertexFormat.POSITION_COLOR_NORMAL,
@@ -64,7 +72,7 @@ public final class PlacementGizmoRenderer {
                     .setShaderState(RenderStateShard.RENDERTYPE_LINES_SHADER)
                     .setLineState(GIZMO_LINE_STATE)
                     .setTransparencyState(RenderStateShard.TRANSLUCENT_TRANSPARENCY)
-                    .setDepthTestState(RenderStateShard.NO_DEPTH_TEST)
+                    .setDepthTestState(GIZMO_DEPTH_TEST)
                     .setWriteMaskState(RenderStateShard.COLOR_WRITE)
                     .setCullState(RenderStateShard.NO_CULL)
                     .createCompositeState(false));

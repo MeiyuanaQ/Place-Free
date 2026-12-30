@@ -15,7 +15,10 @@ import com.youthxin.placefree.placement.PlacementTransform;
 import com.youthxin.placefree.placement.PlacementPos;
 import com.youthxin.placefree.placement.PlacementShape;
 import java.util.function.Function;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.Optional;
 import javax.annotation.Nullable;
@@ -29,6 +32,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.level.block.state.BlockState;
@@ -65,12 +69,13 @@ public final class PlacementPreviewRenderer {
         if (mc.level == null || mc.player == null) {
             return;
         }
+        PreviewFrame frame = new PreviewFrame(mc);
         // The selection drag owns the preview frame: its record keeps the quantized identity
         // anchor while its vertices translate to the same continuous center as the gizmo.
         PlacementSelection.SelectionView selection = PlacementSelection.view();
         Placement selectionPreview = selection.preview();
         if (selectionPreview != null) {
-            drawSelection(event, mc, selectionPreview, selection);
+            drawSelection(event, mc, selectionPreview, selection, frame);
             return;
         }
         // Adventure/spectator never place, so no ghost either. The shared candidate gate reads
@@ -89,10 +94,14 @@ public final class PlacementPreviewRenderer {
         PlacementQuery.forEachRenderableOutline(mc.level, new AABB(regionCenter).inflate(2), outline -> {
             if (outline.remembered()
                     && PlacementOutlineTargeting.inRegion(regionCenter, outline.center())) {
-                drawGhost(event, mc, outline.content());
+                drawGhost(event, mc, outline.content(), frame);
             }
         });
         ItemStack held = mc.player.getMainHandItem();
+        if (PlacementOutlineTargeting.restoreRequest(
+                PlacementClientAttack.currentOutlineTarget(), held).isPresent()) {
+            return;
+        }
         PlacementForm form = PlacementClientConfig.formFor(held);
         ItemGeometry geometry = ItemModelEngine.measure(held, mc.level);
         Optional<Placement> preview = PlacementService.resolve(
@@ -103,19 +112,20 @@ public final class PlacementPreviewRenderer {
         if (preview.isEmpty()) {
             return;
         }
-        drawGhost(event, mc, preview.get());
+        drawGhost(event, mc, preview.get(), frame);
     }
 
     /** Ordinary candidates and remembered outlines keep the translucent ghost appearance. */
-    private static void drawGhost(RenderLevelStageEvent event, Minecraft mc, Placement placement) {
-        draw(event, mc, placement, null, true, null);
+    private static void drawGhost(
+            RenderLevelStageEvent event, Minecraft mc, Placement placement, PreviewFrame frame) {
+        draw(event, mc, placement, frame, null, true, null);
     }
 
     /** The dragged record replaces its suppressed bake with normal, unmodified materials. */
     private static void drawSelection(
             RenderLevelStageEvent event, Minecraft mc, Placement placement,
-            PlacementSelection.SelectionView selection) {
-        draw(event, mc, placement, selection.center(), false, selection.suppressed());
+            PlacementSelection.SelectionView selection, PreviewFrame frame) {
+        draw(event, mc, placement, frame, selection.center(), false, selection.suppressed());
     }
 
     /**
@@ -124,65 +134,20 @@ public final class PlacementPreviewRenderer {
      * every sheet through the 0.6 alpha wrapper; selection draws keep the models' own render types.
      */
     private static void draw(
-            RenderLevelStageEvent event, Minecraft mc, Placement placement,
+            RenderLevelStageEvent event, Minecraft mc, Placement placement, PreviewFrame frame,
             @Nullable Vec3 visualCenter, boolean ghost, @Nullable Placement dragSuppressed) {
         PlacementPos center = placement.center();
         double renderX = visualCenter != null ? visualCenter.x : center.blockX();
         double renderY = visualCenter != null ? visualCenter.y : center.blockY();
         double renderZ = visualCenter != null ? visualCenter.z : center.blockZ();
-        Function<BlockPos, VoxelShape> occluderShape = p -> {
-            BlockState occluder = mc.level.getBlockState(p);
-            return occluder.canOcclude() ? occluder.getOcclusionShape(mc.level, p) : Shapes.empty();
-        };
-        // The ghost is a later placement that never registers: it yields to every already-baked
-        // face in its halo and pre-culls its own vanilla-buried faces, exactly like the chunk bake.
-        // Unculled, its translucent faces fight coplanar solid faces over the same pixels.
-        PlacementCoplanarCulling.Index index = new PlacementCoplanarCulling.Index();
-        for (Placement other : ghostWinners(
-                PlacementRenderPreparation.haloPlacements(mc.level, center.sectionPos()),
-                dragSuppressed)) {
-            if (other instanceof BlockPlacement block) {
-                long otherSeed = block.state().getSeed(block.center().blockPos());
-                PlacementCoplanarCulling.register(
-                        index, block, PlacementRenderPreparation.modelFor(block, mc.getBlockRenderer()),
-                        PlacementFaceCulling.buriedFaces(
-                                block.center(), block.transform(), block.localBox(), occluderShape),
-                        RandomSource.create(otherSeed), otherSeed);
-            } else if (other instanceof ItemPlacement item) {
-                PlacementTransform transform = item.transform();
-                Set<Direction> occluded = PlacementFaceCulling.buriedFaces(
-                        item.center(), transform, item.localBox(), occluderShape);
-                if (item.geometry() != null) {
-                    // Measured items register the normalized model quads — the same local space
-                    // the chunk bake draws — instead of the raw generated-item quads, whose
-                    // unnormalized planes fought the baked faces over the same pixels.
-                    for (BakedQuad quad : ItemModelEngine.captureNormalizedQuads(item, mc.level)) {
-                        if (!PlacementFaceCulling.buriedIdentityFace(transform, occluded, quad)) {
-                            PlacementCoplanarCulling.registerQuad(index, transform, item.center(), quad);
-                        }
-                    }
-                } else {
-                    PlacementRenderPreparation.ItemVisuals visuals =
-                            PlacementRenderPreparation.captureItem(item, mc.level);
-                    if (visuals != null) {
-                        for (BakedQuad quad : visuals.registerOrder()) {
-                            if (!PlacementFaceCulling.buriedIdentityFace(transform, occluded, quad)) {
-                                PlacementCoplanarCulling.registerQuad(index, transform, item.center(), quad);
-                            }
-                        }
-                    }
-                }
-            }
-        }
         Vec3 cameraPos = event.getCamera().getPosition();
         PoseStack pose = event.getPoseStack();
         MultiBufferSource.BufferSource source = mc.renderBuffers().bufferSource();
         if (placement instanceof BlockPlacement block) {
+            PlacementCoplanarCulling.Index index = frame.index(center.sectionPos(), dragSuppressed);
             BakedModel model = new PlacementSectionRenderer.CoplanarModel(
                     PlacementRenderPreparation.modelFor(block, mc.getBlockRenderer()), block, index,
-                    PlacementFaceCulling.buriedFaces(
-                            center, block.transform(), block.localBox(), occluderShape),
-                    occluderShape, null);
+                    frame.occluded(block), frame.occluderShape, null);
             BlockPos pos = center.blockPos();
             pose.pushPose();
             pose.translate(
@@ -295,6 +260,98 @@ public final class PlacementPreviewRenderer {
             source.endBatch();
         } else {
             source.endBatch(RenderType.translucent());
+        }
+    }
+    private static final class PreviewFrame {
+        private final Minecraft mc;
+        private final Function<BlockPos, VoxelShape> occluderShape;
+        private final Map<FrameKey, PlacementCoplanarCulling.Index> indexes = new HashMap<>();
+        private final Map<Placement, Set<Direction>> occlusion = new HashMap<>();
+
+        PreviewFrame(Minecraft mc) {
+            this.mc = mc;
+            this.occluderShape = pos -> {
+                BlockState occluder = mc.level.getBlockState(pos);
+                return occluder.canOcclude()
+                        ? occluder.getOcclusionShape(mc.level, pos) : Shapes.empty();
+            };
+        }
+
+        PlacementCoplanarCulling.Index index(
+                SectionPos section, @Nullable Placement dragSuppressed) {
+            return indexes.computeIfAbsent(new FrameKey(section, dragSuppressed), this::buildIndex);
+        }
+
+        Set<Direction> occluded(Placement placement) {
+            return occlusion.computeIfAbsent(placement, key -> Set.copyOf(
+                    PlacementFaceCulling.buriedFaces(
+                            key.center(), key.transform(), key.localBox(), occluderShape)));
+        }
+
+        private PlacementCoplanarCulling.Index buildIndex(FrameKey frameKey) {
+            List<Placement> winners = ghostWinners(
+                    PlacementRenderPreparation.haloPlacements(mc.level, frameKey.section()),
+                    frameKey.dragSuppressed());
+            List<Set<Direction>> winnerOcclusion = new ArrayList<>(winners.size());
+            for (Placement winner : winners) {
+                winnerOcclusion.add(occluded(winner));
+            }
+            PlacementPreviewEnvironmentCache.Key cacheKey =
+                    new PlacementPreviewEnvironmentCache.Key(
+                            frameKey.section(), winners, winnerOcclusion);
+            PlacementCoplanarCulling.Index cached =
+                    PlacementPreviewEnvironmentCache.cached(mc.level, cacheKey);
+            if (cached != null) {
+                return cached;
+            }
+
+            // The candidate never registers: it yields to every already-baked face in its halo.
+            PlacementCoplanarCulling.Index index = new PlacementCoplanarCulling.Index();
+            for (int i = 0; i < winners.size(); i++) {
+                Placement winner = winners.get(i);
+                Set<Direction> occluded = winnerOcclusion.get(i);
+                if (winner instanceof BlockPlacement block) {
+                    long seed = block.state().getSeed(block.center().blockPos());
+                    PlacementCoplanarCulling.register(
+                            index, block,
+                            PlacementRenderPreparation.modelFor(block, mc.getBlockRenderer()),
+                            occluded, RandomSource.create(seed), seed);
+                } else if (winner instanceof ItemPlacement item) {
+                    PlacementTransform transform = item.transform();
+                    if (item.geometry() != null) {
+                        for (BakedQuad quad : ItemModelEngine.captureNormalizedQuads(item, mc.level)) {
+                            if (!PlacementFaceCulling.buriedIdentityFace(transform, occluded, quad)) {
+                                PlacementCoplanarCulling.registerQuad(index, transform, item.center(), quad);
+                            }
+                        }
+                    } else {
+                        PlacementRenderPreparation.ItemVisuals visuals =
+                                PlacementRenderPreparation.captureItem(item, mc.level);
+                        if (visuals != null) {
+                            for (BakedQuad quad : visuals.registerOrder()) {
+                                if (!PlacementFaceCulling.buriedIdentityFace(transform, occluded, quad)) {
+                                    PlacementCoplanarCulling.registerQuad(index, transform, item.center(), quad);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            PlacementPreviewEnvironmentCache.cache(mc.level, cacheKey, index);
+            return index;
+        }
+    }
+
+    private record FrameKey(SectionPos section, @Nullable Placement dragSuppressed) {
+        @Override
+        public boolean equals(Object other) {
+            return this == other || other instanceof FrameKey key
+                    && section.equals(key.section) && dragSuppressed == key.dragSuppressed;
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * section.hashCode() + System.identityHashCode(dragSuppressed);
         }
     }
 

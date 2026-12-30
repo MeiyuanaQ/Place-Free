@@ -25,10 +25,9 @@ public final class PlacementDynamicRenderer {
     private PlacementDynamicRenderer() {
     }
 
-    /** An unmeasured item whose model is a custom (BEWLR) renderer draws dynamically. */
+    /** A custom (BEWLR) model draws dynamically, including a measured model changed by a reload. */
     public static boolean isDynamicItem(ItemPlacement item, Minecraft minecraft) {
-        return item.geometry() == null
-                && minecraft.getItemRenderer().getModel(
+        return minecraft.getItemRenderer().getModel(
                         item.stack(), minecraft.level, minecraft.player,
                         PlacementRenderPreparation.ITEM_MODEL_SEED).isCustomRenderer();
     }
@@ -92,11 +91,16 @@ public final class PlacementDynamicRenderer {
                 center.blockX() - cameraPos.x,
                 center.blockY() - cameraPos.y,
                 center.blockZ() - cameraPos.z);
-        PlacementPose.applyTransform(pose, placement);
-        Minecraft.getInstance().getItemRenderer().renderStatic(
-                placement.stack(), ItemDisplayContext.NONE,
-                LevelRenderer.getLightColor(level, center.blockPos()), OverlayTexture.NO_OVERLAY,
-                pose, buffers, level, PlacementRenderPreparation.ITEM_MODEL_SEED);
+        int light = LevelRenderer.getLightColor(level, center.blockPos());
+        if (placement.geometry() == null) {
+            PlacementPose.applyTransform(pose, placement);
+            Minecraft.getInstance().getItemRenderer().renderStatic(
+                    placement.stack(), ItemDisplayContext.NONE, light, OverlayTexture.NO_OVERLAY,
+                    pose, buffers, level, PlacementRenderPreparation.ITEM_MODEL_SEED);
+        } else {
+            ItemModelEngine.draw(
+                    placement, pose, buffers, light, level, PlacementRenderPreparation.ITEM_MODEL_SEED);
+        }
         pose.popPose();
     }
 }

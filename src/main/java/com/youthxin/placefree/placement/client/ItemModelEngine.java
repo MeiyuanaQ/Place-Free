@@ -12,6 +12,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.Sheets;
 import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Vec3i;
@@ -36,9 +37,13 @@ public final class ItemModelEngine {
     private ItemModelEngine() {
     }
 
-    /** Drops baked-model measurements and visibility after a client resource reload. */
+    /** Drops baked-model measurements and derived geometry after a client resource reload. */
     public static void clearModelCache() {
         ItemModelShape.clearCache();
+        ItemModelSnapshot.clearCache();
+        ItemModelQuads.clearCache();
+        ItemModelOutlines.clearCache();
+        PlacementPreviewEnvironmentCache.clearCache();
     }
 
     /**
@@ -70,10 +75,9 @@ public final class ItemModelEngine {
      * {@code stored unit * transform.scale()}, so the drawn model matches the collision box even
      * after a resource reload changed the current model's measurement.
      *
-     * <p>Chunk-section baking calls this on a build worker. Like NeoForge's
-     * {@code SectionRenderingContext.getQuadLighter}, it reads Minecraft client singletons
-     * (ItemRenderer, BlockRenderer, ItemColors) and the immutable level snapshot; it never touches
-     * level attachments or mutable world state.
+     * <p>Stable, non-foil item models replay {@link ItemModelSnapshot} on the client thread too;
+     * other previews and snapshot capture use the full renderer path. Section workers always replay
+     * snapshots instead of touching the client renderer.
      */
     public static void draw(
             ItemPlacement placement,
@@ -86,9 +90,57 @@ public final class ItemModelEngine {
         if (geometry == null) {
             return;
         }
+        ItemStack stack = withoutFoil(placement.stack());
+        ItemModelShape shape = ItemModelShape.of(stack, level);
+        if (shape.cacheableItemModel() != null && !placement.stack().hasFoil()) {
+            ItemModelSnapshot snapshot = captureNormalized(placement, level);
+            if (snapshot != null) {
+                pose.mulPose(placement.transform().toQuaternion());
+                pose.pushPose();
+                float scale = placement.transform().scale();
+                pose.scale(scale, scale, scale);
+                snapshot.render(pose, packedLight, buffers::getBuffer);
+                pose.popPose();
+                return;
+            }
+        }
         pose.mulPose(placement.transform().toQuaternion());
         drawNormalized(placement, pose, buffers, packedLight, level, seed,
                 geometry.unit() * placement.transform().scale());
+    }
+
+    /**
+     * Captures the normalized item draw on the client thread. Block colors stay uncached because
+     * they depend on the placement's biome; resolved vanilla item models use a bounded content cache.
+     * A custom renderer returns {@code null} so the dynamic renderer retains ownership.
+     */
+    @Nullable
+    static ItemModelSnapshot captureNormalized(ItemPlacement placement, ClientLevel level) {
+        ItemGeometry geometry = placement.geometry();
+        if (geometry == null) {
+            return null;
+        }
+        ItemStack stack = withoutFoil(placement.stack());
+        ItemModelShape shape = ItemModelShape.of(stack, level);
+        if (!shape.castsShadow()) {
+            return null;
+        }
+        BakedModel cacheModel = shape.cacheableItemModel();
+        ItemModelSnapshot.CacheKey key = cacheModel == null
+                ? null : ItemModelSnapshot.cacheKey(stack, cacheModel, geometry.unit());
+        if (key != null) {
+            ItemModelSnapshot cached = ItemModelSnapshot.cached(key);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        ItemModelSnapshot snapshot = ItemModelSnapshot.capture(buffers -> drawNormalizedStack(
+                placement, stack, new PoseStack(), buffers, 0, level,
+                PlacementRenderPreparation.ITEM_MODEL_SEED, geometry.unit()));
+        if (key != null) {
+            ItemModelSnapshot.cache(key, snapshot);
+        }
+        return snapshot;
     }
 
     /**
@@ -174,6 +226,10 @@ public final class ItemModelEngine {
      * yields an empty list; the quads carry no placement transform, which {@code registerQuad} applies.
      */
     public static List<BakedQuad> captureNormalizedQuads(ItemPlacement placement, ClientLevel level) {
+        return ItemModelQuads.get(placement, level);
+    }
+
+    static List<BakedQuad> captureNormalizedQuadsUncached(ItemPlacement placement, ClientLevel level) {
         ItemGeometry geometry = placement.geometry();
         if (geometry == null) {
             return List.of();

@@ -11,7 +11,7 @@ final class PlacementRenderTypes {
     static boolean isGhostSheet(RenderType type) {
         return type == Sheets.cutoutBlockSheet() || type == Sheets.solidBlockSheet()
                 || type == Sheets.translucentCullBlockSheet()
-                || type == Sheets.translucentItemSheet();
+                || type == Sheets.translucentItemSheet() || type == RenderType.cutout();
     }
 
     static boolean isGlint(RenderType type) {

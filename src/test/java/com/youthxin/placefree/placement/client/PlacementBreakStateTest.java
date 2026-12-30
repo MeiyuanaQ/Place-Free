@@ -42,4 +42,27 @@ class PlacementBreakStateTest {
         assertFalse(aimOff.swing());
         assertEquals(Action.START, this.state.step(true, "B").action());
     }
+
+    @Test
+    void itemRetrievalOwnsContinuedAttackUntilPhysicalRelease() {
+        this.state.step(true, "A");
+        assertTrue(this.state.ownsAttackPress());
+
+        this.state.step(true, null);
+        assertTrue(this.state.ownsAttackPress());
+
+        this.state.step(false, null);
+        assertFalse(this.state.ownsAttackPress());
+    }
+
+    @Test
+    void newPhysicalPressClearsPreviousOwnershipAndRepeatDelay() {
+        this.state.step(true, "A");
+        this.state.step(true, null);
+
+        this.state.beginAttack();
+
+        assertFalse(this.state.ownsAttackPress());
+        assertEquals(Action.START, this.state.step(true, "B").action());
+    }
 }

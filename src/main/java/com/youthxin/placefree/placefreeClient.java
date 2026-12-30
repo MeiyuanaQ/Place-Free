@@ -93,6 +93,11 @@ public class placefreeClient {
                     && PlacementClientAttack.tryStartBreaking(minecraft)) {
                 event.setCanceled(true);
                 event.setSwingHand(true);
+                return;
+            }
+            if (PlacementClientAttack.ownsAttackPress()) {
+                event.setCanceled(true);
+                event.setSwingHand(false);
             }
             return;
         }

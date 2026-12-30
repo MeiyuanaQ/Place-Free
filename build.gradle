@@ -316,6 +316,11 @@ dependencies {
     compileOnly "maven.modrinth:nvQzSEkH:15.11.0+neoforge"
     testImplementation "maven.modrinth:nvQzSEkH:15.11.0+neoforge"
 
+    // Lithium collision sweeper compat against official 0.15.4+mc1.21.1 (Modrinth version DDUrRVCA).
+    // Compile-only and gameTest runtime-only: never a required runtime dependency of placefree.
+    compileOnly "maven.modrinth:gvQqBUqZ:DDUrRVCA"
+    gametestRuntimeOnly "maven.modrinth:gvQqBUqZ:DDUrRVCA"
+
     testImplementation platform('org.junit:junit-bom:5.10.2')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'

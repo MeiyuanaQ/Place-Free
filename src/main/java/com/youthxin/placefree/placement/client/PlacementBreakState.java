@@ -16,11 +16,26 @@ public final class PlacementBreakState {
     }
 
     private int repeatDelay;
+    private boolean attackOwned;
+
+    /** A physical press is a new ownership scope, even if release and press arrived within one tick. */
+    public void beginAttack() {
+        reset();
+    }
+
+    /** Whether this press already retrieved an item and must keep vanilla held attack consumed. */
+    public boolean ownsAttackPress() {
+        return this.attackOwned;
+    }
 
     /** Advance the held-input repeat gate; item placements always break immediately. */
     public Step step(boolean attackHeld, @Nullable Object targetKey) {
-        if (!attackHeld || targetKey == null) {
+        if (!attackHeld) {
             reset();
+            return new Step(Action.NONE, false);
+        }
+        if (targetKey == null) {
+            this.repeatDelay = 0;
             return new Step(Action.NONE, false);
         }
         if (this.repeatDelay > 0) {
@@ -28,11 +43,13 @@ public final class PlacementBreakState {
             return new Step(Action.NONE, true);
         }
         this.repeatDelay = REPEAT_DELAY;
+        this.attackOwned = true;
         return new Step(Action.START, true);
     }
 
-    /** Drop the repeat gate on release, aim-off or level/player switch. */
+    /** Drop repeat and ownership state on release or level/player switch. */
     public void reset() {
         this.repeatDelay = 0;
+        this.attackOwned = false;
     }
 }

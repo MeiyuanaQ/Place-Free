@@ -7,15 +7,16 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.youthxin.placefree.testsupport.NeoForgeTestBootstrap;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
- * Issue 13 item placement geometry: the generated item model is one block square and 1/16 thick,
- * centered on the anchor. The shared box constant is what item picking, collision and chunk
- * baking all consume. Hand-computed bounds; never derived from the production voxelization.
+ * Item-form geometry: measured snapshots take precedence; without one, plain items use the thin
+ * generated-model box and block items derive their box from the default block state.
  */
 class ItemPlacementTest {
     @BeforeAll
@@ -38,6 +39,39 @@ class ItemPlacementTest {
     }
 
     @Test
+    void plainItemsKeepTheGeneratedModelBox() {
+        ItemStack apple = new ItemStack(Items.APPLE);
+
+        assertEquals(ItemPlacement.ITEM_BOX, ItemPlacement.boxFor(apple));
+        assertEquals(ItemPlacement.ITEM_BOX,
+                new ItemPlacement(new PlacementPos(0, 0, 0), apple).localBox());
+    }
+
+    @Test
+    void fullCubeBlockItemsUseTheDefaultBlockShape() {
+        ItemStack stone = new ItemStack(Items.STONE);
+
+        assertEquals(PlacementShape.LocalBox.UNIT_CUBE, ItemPlacement.boxFor(stone));
+        assertEquals(PlacementShape.LocalBox.UNIT_CUBE,
+                new ItemPlacement(new PlacementPos(0, 0, 0), stone).localBox());
+    }
+
+    @Test
+    void bottomSlabBoundsAreHalfHeightAndShiftedDown() {
+        PlacementShape.LocalBox expected = new PlacementShape.LocalBox(
+                new Vec3(0.5, 0.25, 0.5), new Vec3(0.0, -0.25, 0.0));
+        ItemStack slab = new ItemStack(Items.OAK_SLAB);
+
+        assertEquals(expected, ItemPlacement.boxFor(slab));
+        assertEquals(expected, new ItemPlacement(new PlacementPos(0, 0, 0), slab).localBox());
+    }
+
+    @Test
+    void dualEmptyBlockShapesFallBackToTheItemBox() {
+        assertEquals(ItemPlacement.ITEM_BOX, ItemPlacement.boxFor(new ItemStack(Items.LIGHT)));
+    }
+
+    @Test
     void untransformedItemBoundsAreTheFlatBoxAroundTheAnchor() {
         AABB bounds = PlacementShape.of(
                 new PlacementPos(0, 0, 0), PlacementTransform.IDENTITY, ItemPlacement.ITEM_BOX)
@@ -57,6 +91,9 @@ class ItemPlacementTest {
         ItemGeometry geometry = new ItemGeometry(new Vec3(0.25, 0.125, 0.05), 1.0F);
 
         assertEquals(new PlacementShape.LocalBox(new Vec3(0.25, 0.125, 0.05), Vec3.ZERO), geometry.box());
+        ItemPlacement measured = new ItemPlacement(
+                new PlacementPos(0, 0, 0), new ItemStack(Items.STONE), PlacementTransform.IDENTITY, geometry);
+        assertEquals(geometry.box(), measured.localBox());
 
         ItemGeometry invalid = new ItemGeometry(new Vec3(0.0, 0.25, 0.25), 1.0F);
         assertNull(ItemGeometry.sanitize(invalid));

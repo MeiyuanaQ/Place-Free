@@ -14,14 +14,15 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 @Mod(placefree.MODID)
 public class placefree {
     public static final String MODID = "placefree";
+    // NeoForge PayloadRegistrar rejects mismatched versions on handshake. Keep the payload
+    // protocol pinned to 1.1.0 so newer mod metadata versions still connect to 1.1.0 peers.
+    public static final String PAYLOAD_PROTOCOL_VERSION = "1.1.0";
 
     public placefree(IEventBus modEventBus, ModContainer modContainer) {
         // Register the chunk attachment that stores free-placed blocks
         PlacementAttachments.register(modEventBus);
-        // The payload protocol version comes from the mod metadata (gradle.properties
-        // mod_version), so a version bump never edits a second Java constant.
         modEventBus.addListener((RegisterPayloadHandlersEvent event) ->
-                PlacementNetwork.register(event, modContainer.getModInfo().getVersion().toString()));
+                PlacementNetwork.register(event, PAYLOAD_PROTOCOL_VERSION));
         // A logout mid-break must not leave a stale survival break session behind.
         NeoForge.EVENT_BUS.addListener(PlayerEvent.PlayerLoggedOutEvent.class,
                 event -> PlacementService.abortBreaking(event.getEntity()));
