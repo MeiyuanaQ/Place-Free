@@ -14,8 +14,9 @@ import org.joml.Vector3f;
 
 /**
  * Immutable wireframe outline extracted from item quads in {@link ItemModelEngine#captureNormalizedQuads}
- * corner-based {@code +0.5} local space. Segments and rendered vertices are shifted back by {@code 0.5}
- * to the origin-centered local space; rendering emits {@code POSITION_COLOR_NORMAL} line vertices.
+ * corner-based {@code +0.5} local space (shifted back by {@code 0.5} to origin-centered local space)
+ * or from precomputed segments already in origin-centered local space. Rendering emits
+ * {@code POSITION_COLOR_NORMAL} line vertices.
  */
 final class ItemOutlineGeometry {
     private static final int VERTEX_STRIDE = 8;
@@ -32,6 +33,11 @@ final class ItemOutlineGeometry {
 
     private ItemOutlineGeometry(List<Segment> segments) {
         this.segments = List.copyOf(segments);
+    }
+
+    /** Builds an outline from segments already in origin-centered local space. */
+    static ItemOutlineGeometry fromSegments(List<Segment> segments) {
+        return segments.isEmpty() ? EMPTY : new ItemOutlineGeometry(segments);
     }
 
     /**

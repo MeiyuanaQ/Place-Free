@@ -4,6 +4,8 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.youthxin.placefree.placement.ItemGeometry;
 import com.youthxin.placefree.placement.ItemPlacement;
+import com.youthxin.placefree.placement.PlacementPos;
+import com.youthxin.placefree.placement.PlacementTransform;
 import java.util.ArrayList;
 import java.util.List;
 import javax.annotation.Nullable;
@@ -47,9 +49,17 @@ public final class ItemModelEngine {
     }
 
     /**
-     * Measures the item's real model box and the model-to-world unit. The result is stored in the
-     * placement and later drives picking, collision and chunk baking; {@code draw} draws the same
-     * model scaled by that unit.
+     * Measures the item's real model box, the model-to-world unit and its pick-quad grid in the
+     * same centered local pose the draw path uses. The result is stored in the placement and later
+     * drives picking, collision and chunk baking from that stored snapshot. Generated sprite models
+     * ({@link ItemModelShape#hasGeneratedSpriteSides()}) first try alpha-mask silhouette pick quads
+     * ({@link ItemAlphaGeometry#pickQuads()}), so transparent sprite corners stay unpickable and
+     * side strips do not push the model over the raw quad limit. When alpha extraction fails or the
+     * model is not a generated sprite, the captured model quads form the grid; if that raw grid
+     * exceeds {@link ItemGeometry#MAX_PICK_QUADS}, the measured box is kept with an empty pick-quad
+     * grid ({@link ItemGeometry#pickQuads()}), on which callers fall back to box picking. Every
+     * non-null result carries {@link ItemGeometry#CURRENT_REVISION}. Custom renderers (BEWLR), a null
+     * level or an empty stack return {@code null}.
      */
     @Nullable
     public static ItemGeometry measure(ItemStack stack, @Nullable ClientLevel level) {
@@ -65,8 +75,38 @@ public final class ItemModelEngine {
         }
         float unit = shape.modelScale(1.0F);
         Vector3fc half = shape.half();
+        Vec3 halfExtents = new Vec3(half.x() * unit, half.y() * unit, half.z() * unit);
+        ItemGeometry boxOnly = new ItemGeometry(halfExtents, unit);
+        ItemPlacement probe = new ItemPlacement(
+                new PlacementPos(0, 0, 0), stack, PlacementTransform.IDENTITY, boxOnly);
+        List<BakedQuad> captured = captureNormalizedQuadsUncached(probe, level);
+        if (shape.hasGeneratedSpriteSides()) {
+            ItemAlphaGeometry alpha = ItemAlphaGeometry.fromQuads(captured);
+            if (alpha != null) {
+                return ItemGeometry.sanitize(new ItemGeometry(
+                        halfExtents, unit, alpha.pickQuads(), ItemGeometry.CURRENT_REVISION));
+            }
+        }
+        if (captured.size() > ItemGeometry.MAX_PICK_QUADS) {
+            return ItemGeometry.sanitize(boxOnly.withRevision(ItemGeometry.CURRENT_REVISION));
+        }
+        List<ItemGeometry.PickQuad> pickQuads = new ArrayList<>(captured.size());
+        for (BakedQuad quad : captured) {
+            int[] vertices = quad.getVertices();
+            pickQuads.add(new ItemGeometry.PickQuad(
+                    centeredVertex(vertices, 0), centeredVertex(vertices, 1),
+                    centeredVertex(vertices, 2), centeredVertex(vertices, 3)));
+        }
         return ItemGeometry.sanitize(new ItemGeometry(
-                new Vec3(half.x() * unit, half.y() * unit, half.z() * unit), unit));
+                halfExtents, unit, pickQuads, ItemGeometry.CURRENT_REVISION));
+    }
+
+    private static Vec3 centeredVertex(int[] vertices, int vertex) {
+        int base = vertex * IQuadTransformer.STRIDE;
+        return new Vec3(
+                Float.intBitsToFloat(vertices[base + IQuadTransformer.POSITION]) - 0.5F,
+                Float.intBitsToFloat(vertices[base + IQuadTransformer.POSITION + 1]) - 0.5F,
+                Float.intBitsToFloat(vertices[base + IQuadTransformer.POSITION + 2]) - 0.5F);
     }
 
     /**

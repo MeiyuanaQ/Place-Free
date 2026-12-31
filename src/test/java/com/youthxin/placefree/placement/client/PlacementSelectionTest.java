@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.youthxin.placefree.placement.BlockPlacement;
+import com.youthxin.placefree.placement.ItemGeometry;
 import com.youthxin.placefree.placement.ItemPlacement;
 import com.youthxin.placefree.placement.Placement;
 import com.youthxin.placefree.placement.PlacementOutlineClearRequestPayload;
@@ -1624,5 +1625,88 @@ class PlacementSelectionTest {
         assertSame(item, this.sent.get(0).original());
         assertEquals(0.75F, this.sent.get(0).transform().scale(), 0.0F,
                 "the final 0.5 x ratio 1.6 = 0.8 snaps to 0.75");
+    }
+
+    private static ItemGeometry legacyItemGeometry() {
+        return new ItemGeometry(new Vec3(0.3, 0.3, 0.1), 1.0F / 16.0F);
+    }
+
+    private static ItemGeometry currentItemGeometry() {
+        return new ItemGeometry(new Vec3(0.25, 0.25, 0.0625), 1.0F / 16.0F)
+                .withRevision(ItemGeometry.CURRENT_REVISION);
+    }
+
+    @Test
+    void pureGeometryUpgradeDuringLocalItemDragKeepsDragPredictionAndCommitsFreshGeometry() {
+        ItemPlacement item = new ItemPlacement(CENTER_A, new ItemStack(Items.APPLE, 2),
+                PlacementTransform.ITEM_DEFAULT, legacyItemGeometry(), true);
+        assertTrue(pressAttack(true, false, item, null, EYE, EYE, DIR));
+        startScaleDrag(item);
+        this.scaleTick(item, 4.5, false, 1000L);
+        assertEquals(0.8F, PlacementSelection.view().preview().transform().scale(), 1.0E-6F);
+        assertTrue(this.sent.isEmpty());
+
+        ItemPlacement upgraded = new ItemPlacement(item.center(), item.stack(), item.transform(),
+                currentItemGeometry(), item.rememberOutline());
+        Vec3 eye = new Vec3(0.5, 0.5, 4.5);
+        PlacementSelection.tickCore(true, false, false, false, eye, eye, SCALE_DIR,
+                upgraded, false, REACH, 1010L);
+
+        assertTrue(PlacementSelection.view().gizmoVisible(), "geometry upgrade keeps the gizmo");
+        assertTrue(PlacementSelection.view().dragging(), "geometry upgrade must not kill the local drag");
+        assertEquals(currentItemGeometry(),
+                ((ItemPlacement) PlacementSelection.view().selected()).geometry());
+        assertEquals(0.8F, PlacementSelection.view().preview().transform().scale(), 1.0E-6F,
+                "predicted scale is not rebased to the pre-drag pose");
+        assertTrue(this.sent.isEmpty(), "geometry upgrade alone sends no transform commit");
+
+        PlacementSelection.tickCore(false, false, false, false, eye, eye, SCALE_DIR,
+                upgraded, false, REACH, 1020L);
+        assertEquals(1, this.sent.size(), "release still commits the dragged pose once");
+        ItemPlacement wireOriginal = (ItemPlacement) this.sent.get(0).original();
+        assertEquals(currentItemGeometry(), wireOriginal.geometry(),
+                "wire original carries the latest confirmed geometry");
+        assertEquals(0.75F, this.sent.get(0).transform().scale(), 0.0F);
+    }
+
+    @Test
+    void pureGeometryUpgradeOnIdleItemSelectionDoesNotResetOrRebase() {
+        ItemPlacement item = new ItemPlacement(CENTER_A, new ItemStack(Items.APPLE, 2),
+                PlacementTransform.ITEM_DEFAULT, legacyItemGeometry(), false);
+        assertTrue(pressAttack(true, false, item, null, EYE, EYE, DIR));
+        PlacementSelection.tickCore(false, false, false, false, EYE, EYE, DIR,
+                item, false, REACH, 1000L);
+        Vec3 centerBefore = PlacementSelection.view().center();
+
+        ItemPlacement upgradedByOther = new ItemPlacement(item.center(), item.stack(), item.transform(),
+                currentItemGeometry(), false);
+        PlacementSelection.tickCore(false, false, false, false, EYE, EYE, DIR,
+                upgradedByOther, false, REACH, 1010L);
+
+        assertTrue(PlacementSelection.view().gizmoVisible());
+        assertFalse(PlacementSelection.view().dragging());
+        assertEquals(centerBefore, PlacementSelection.view().center());
+        assertEquals(currentItemGeometry(),
+                ((ItemPlacement) PlacementSelection.view().selected()).geometry());
+        assertTrue(this.sent.isEmpty());
+    }
+
+    @Test
+    void foreignItemPoseWriteWithNewGeometryStillAbortsDrag() {
+        ItemPlacement item = new ItemPlacement(CENTER_A, new ItemStack(Items.APPLE),
+                PlacementTransform.ITEM_DEFAULT, legacyItemGeometry(), false);
+        assertTrue(pressAttack(true, false, item, null, EYE, EYE, DIR));
+        startScaleDrag(item);
+        this.scaleTick(item, 4.5, false, 1000L);
+
+        ItemPlacement foreign = new ItemPlacement(
+                new PlacementPos(CENTER_A.x() + 64, CENTER_A.y(), CENTER_A.z()), item.stack(),
+                new PlacementTransform(new PlacementRotation(0.0F, 30.0F, 0.0F), 0.6F),
+                currentItemGeometry(), false);
+        PlacementSelection.tickCore(true, false, false, false, new Vec3(0.5, 0.5, 4.5),
+                new Vec3(0.5, 0.5, 4.5), SCALE_DIR, foreign, false, REACH, 1010L);
+
+        assertFalse(PlacementSelection.view().dragging(),
+                "a foreign pose write must still abort the drag even when geometry also changes");
     }
 }

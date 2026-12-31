@@ -115,8 +115,19 @@ final class PlacementCommit {
                 chunkPos,
                 replacement == null
                         ? new PlacementBrokenPayload(target)
-                        : new PlacementPlacedPayload(replacement));
+                        : new PlacementPlacedPayload(replacement, target));
         return true;
+    }
+
+    /** Replaces one exact stored record's geometry, notifying trackers only after a successful swap. */
+    static Optional<Placement> upgradeGeometry(
+            ServerLevel level, PlacementStorage storage, ItemPlacement stored, ItemPlacement replacement) {
+        if (!storage.replace(stored, replacement)) {
+            return Optional.empty();
+        }
+        PacketDistributor.sendToPlayersTrackingChunk(
+                level, stored.center().chunkPos(), new PlacementPlacedPayload(replacement, stored));
+        return Optional.of(replacement);
     }
 
     /** Moves a held matching stack into the placement before consuming the authoritative source. */

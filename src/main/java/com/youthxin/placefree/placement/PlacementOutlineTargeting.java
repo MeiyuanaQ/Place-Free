@@ -13,7 +13,7 @@ import net.minecraft.world.phys.Vec3;
 
 /**
  * Off-field outline ray and aim region, shared by the client gesture and the server's restore
- * re-validation. The geometry mirrors {@link PlacementTargeting#pick} exactly — same OBB clip,
+ * re-validation. The geometry mirrors {@link PlacementTargeting#pick} exactly — same pick clip,
  * same eye-inside 0-distance rule — over the outline partition instead, restricted to remembered
  * outlines inside the 5x5x5 aim region. A real placement or vanilla hit closer than the outline
  * occludes it; ties go to the outline, so a co-located support never shadows it.
@@ -70,7 +70,7 @@ public final class PlacementOutlineTargeting {
                 return;
             }
             PlacementShape shape = PlacementShape.of(outline.content());
-            if (!shape.intersects(segmentBox)) {
+            if (!shape.intersectsPick(segmentBox)) {
                 return;
             }
             Optional<PlacementShape.Hit> clip = shape.clip(from, to);

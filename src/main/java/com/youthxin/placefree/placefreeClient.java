@@ -21,6 +21,7 @@ import com.youthxin.placefree.placement.client.PlacementCrackRenderer;
 import com.youthxin.placefree.placement.client.PlacementDynamicRenderer;
 import com.youthxin.placefree.placement.client.PlacementEntityModels;
 import com.youthxin.placefree.placement.client.PlacementGizmoRenderer;
+import com.youthxin.placefree.placement.client.PlacementGeometryUpgrader;
 import com.youthxin.placefree.placement.client.PlacementPreviewRenderer;
 import com.youthxin.placefree.placement.client.PlacementSectionRenderer;
 import com.youthxin.placefree.placement.client.PlacementSelection;
@@ -61,6 +62,7 @@ public class placefreeClient {
                 event.registerReloadListener((ResourceManagerReloadListener) resourceManager -> {
                     ItemModelEngine.clearModelCache();
                     PlacementEntityModels.clearCache();
+                    PlacementGeometryUpgrader.reset();
                 }));
         NeoForge.EVENT_BUS.register(PlacementSectionRenderer.class);
         NeoForge.EVENT_BUS.register(PlacementOutlineRenderer.class);
@@ -167,6 +169,7 @@ public class placefreeClient {
         }
         PlacementSelection.tick(minecraft);
         PlacementClientAttack.tick(minecraft);
+        PlacementGeometryUpgrader.tick(minecraft);
     }
 
     /** A disconnect must not carry the selection into the next world. */
@@ -174,6 +177,7 @@ public class placefreeClient {
     static void onLoggedOut(ClientPlayerNetworkEvent.LoggingOut event) {
         PlacementSelection.reset();
         PlacementEntityModels.clearCache();
+        PlacementGeometryUpgrader.reset();
     }
 
     /**

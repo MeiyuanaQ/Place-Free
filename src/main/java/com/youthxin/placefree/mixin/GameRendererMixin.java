@@ -25,7 +25,7 @@ public abstract class GameRendererMixin {
 
     @Inject(method = "pick(F)V", at = @At("RETURN"))
     private void placefree$UpdatePlacementTarget(float partialTicks, CallbackInfo ci) {
-        PlacementClientAttack.updateTarget(this.minecraft);
+        PlacementClientAttack.updateTarget(this.minecraft, partialTicks);
     }
 
     @Inject(

@@ -50,14 +50,23 @@ public final class GesturePose {
         }
         if (this.revision != revision) {
             this.revision = revision;
-            // Any bump answers or supersedes the in-flight send: the focus copy is current
-            // again, so the next send may carry it as the wire original. Only a bump that
-            // answers an unacknowledged send can be our echo — content identity ignores the
-            // pose, so a same-item foreign focus would otherwise pass for one mid-drag.
+            if (!focusSwitch && origin instanceof ItemPlacement itemOrigin
+                    && focus instanceof ItemPlacement itemFocus
+                    && !Objects.equals(itemOrigin.geometry(), itemFocus.geometry())
+                    && sameContent(origin, focus)) {
+                // Pure geometry replacement: center, transform and item fields match the
+                // confirmed origin, so neither the prediction nor an in-flight send moves.
+                origin = focus;
+                return true;
+            }
+            // Any other bump answers or supersedes the in-flight send: the focus copy is
+            // current again, so the next send may carry it as the wire original. Only a bump
+            // that answers an unacknowledged send can be our echo — pose-agnostic identity
+            // ignores pose, so a same-item foreign focus would otherwise pass for one mid-drag.
             boolean answersOurSend = awaitingEcho;
             awaitingEcho = false;
             boolean ownEcho = answersOurSend && !focusSwitch && origin != null
-                    && sameContent(origin, focus) && gesturing();
+                    && sameIdentity(origin, focus) && gesturing();
             if (ownEcho) {
                 // Our own write-back, answered mid-gesture: the prediction and the drag live.
                 origin = focus;
@@ -165,19 +174,37 @@ public final class GesturePose {
     }
 
     /**
-     * The placement identity without its pose: form, content and geometry. The write-back
-     * echo carries the server's snapped center/transform, so {@code equals} would read every
-     * echo as a new focus. The stack comparison is {@link ItemPlacement#equals}'s own —
-     * ItemStack has identity equality, so a decoded stack never matches by {@code equals}.
+     * Item content and pose with geometry ignored: center, stack (item, components and count),
+     * transform and rememberOutline must all match. A pure geometry upgrade satisfies this,
+     * while a transform write-back moves center/transform and is matched by {@link #sameIdentity}.
+     * The stack comparison is {@link ItemPlacement#equals}'s own — ItemStack has identity
+     * equality, so a decoded stack never matches by {@code equals}.
      */
     public static boolean sameContent(Placement left, Placement right) {
         if (left instanceof BlockPlacement a && right instanceof BlockPlacement b) {
             return a.state().equals(b.state());
         }
         if (left instanceof ItemPlacement a && right instanceof ItemPlacement b) {
-            return ItemStack.isSameItemSameComponents(a.stack(), b.stack())
+            return a.center().equals(b.center())
+                    && a.transform().equals(b.transform())
+                    && ItemStack.isSameItemSameComponents(a.stack(), b.stack())
                     && a.stack().getCount() == b.stack().getCount()
-                    && Objects.equals(a.geometry(), b.geometry());
+                    && a.rememberOutline() == b.rememberOutline();
+        }
+        return false;
+    }
+
+    /**
+     * Pose- and geometry-agnostic item/block identity for matching a record across a pose
+     * write-back or a geometry upgrade (own transform echo, mirror re-resolution).
+     */
+    static boolean sameIdentity(Placement left, Placement right) {
+        if (left instanceof BlockPlacement a && right instanceof BlockPlacement b) {
+            return a.state().equals(b.state());
+        }
+        if (left instanceof ItemPlacement a && right instanceof ItemPlacement b) {
+            return ItemStack.isSameItemSameComponents(a.stack(), b.stack())
+                    && a.stack().getCount() == b.stack().getCount();
         }
         return false;
     }

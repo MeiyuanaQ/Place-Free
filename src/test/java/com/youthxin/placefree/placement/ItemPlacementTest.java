@@ -123,7 +123,7 @@ class ItemPlacementTest {
     @Test
     void validityBoundaries() {
         assertTrue(new ItemGeometry(new Vec3(0.5, 0.25, 0.01), 1.0F).isValid());
-        assertTrue(new ItemGeometry(new Vec3(0.5 + 1.0E-4, 0.25, 0.01), 1.0F).isValid());
+        assertTrue(new ItemGeometry(new Vec3(ItemGeometry.MAX_HALF_EXTENT, 0.25, 0.01), 1.0F).isValid());
         assertFalse(new ItemGeometry(new Vec3(0.0, 0.25, 0.25), 1.0F).isValid());
         assertFalse(new ItemGeometry(new Vec3(Double.NaN, 0.25, 0.25), 1.0F).isValid());
         assertFalse(new ItemGeometry(new Vec3(0.51, 0.25, 0.25), 1.0F).isValid());

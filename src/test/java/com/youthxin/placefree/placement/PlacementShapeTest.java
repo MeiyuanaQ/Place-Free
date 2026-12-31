@@ -8,10 +8,14 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.youthxin.placefree.testsupport.NeoForgeTestBootstrap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
@@ -644,6 +648,299 @@ class PlacementShapeTest {
         assertEquals(UNIT_CUBE, PlacementShape.LocalBox.of(Blocks.STONE.defaultBlockState()));
         // Default OAK_SLAB is TYPE=BOTTOM: box(0,0,0,16,8,16) -> the bottom-half box.
         assertEquals(BOTTOM_HALF, PlacementShape.LocalBox.of(Blocks.OAK_SLAB.defaultBlockState()));
+    }
+
+    @Test
+    void stairOutlineNotchMissesInsteadOfHittingOuterBox() {
+        BlockState state = Blocks.OAK_STAIRS.defaultBlockState();
+        PlacementShape shape = PlacementShape.of(
+                new BlockPlacement(CENTER, state, PlacementTransform.IDENTITY));
+        // Identity scale about cell center (0.5,0.5,0.5): cell-local and world numbers coincide.
+        Vec3 from = new Vec3(-0.5, 0.75, 0.75);
+        Vec3 to = new Vec3(1.5, 0.75, 0.75);
+        assertNull(state.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO)
+                .clip(from, to, BlockPos.ZERO), "the ray must pass above the slab and south of the step");
+
+        assertTrue(shape.clip(from, to).isEmpty(),
+                "a ray through the stair's open upper-south notch must miss its pick shape");
+    }
+
+    @Test
+    void stairOutlineSubpartStillHits() {
+        BlockState state = Blocks.OAK_STAIRS.defaultBlockState();
+        PlacementShape shape = PlacementShape.of(
+                new BlockPlacement(CENTER, state, PlacementTransform.IDENTITY));
+        Vec3 from = new Vec3(-0.5, 0.75, 0.25);
+        Vec3 to = new Vec3(1.5, 0.75, 0.25);
+        assertNotNull(state.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO)
+                .clip(from, to, BlockPos.ZERO), "the ray must cross the raised step");
+
+        PlacementShape.Hit hit = shape.clip(from, to).orElseThrow();
+        assertEquals(0.0, hit.location().x, 1.0E-6);
+        assertEquals(0.75, hit.location().y, 1.0E-6);
+        assertEquals(0.25, hit.location().z, 1.0E-6);
+        assertEquals(-1.0, hit.normal().x, 1.0E-6);
+        assertEquals(0.0, hit.normal().y, 1.0E-6);
+        assertEquals(0.0, hit.normal().z, 1.0E-6);
+    }
+
+    @Test
+    void rotatedScaledStairOutlineNotchMissesInsteadOfHittingOuterBox() {
+        BlockState state = Blocks.OAK_STAIRS.defaultBlockState();
+        PlacementTransform halfYaw = new PlacementTransform(
+                new PlacementRotation(0.0F, 45.0F, 0.0F), 0.5F);
+        PlacementShape shape = PlacementShape.of(new BlockPlacement(CENTER, state, halfYaw));
+        Vec3 localFrom = new Vec3(-0.5, 0.75, 0.75);
+        Vec3 localTo = new Vec3(1.5, 0.75, 0.75);
+        assertNull(state.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO)
+                .clip(localFrom, localTo, BlockPos.ZERO));
+
+        // anchor + 0.5 * R_y(45) * (cellLocal - (0.5,0.5,0.5)); R_y maps local +X to (q,0,-q).
+        Vec3 from = new Vec3(0.5 - 0.375 * COS45, 0.625, 0.5 + 0.625 * COS45);
+        Vec3 to = new Vec3(0.5 + 0.625 * COS45, 0.625, 0.5 - 0.375 * COS45);
+
+        assertTrue(shape.clip(from, to).isEmpty(),
+                "the rotated, scaled notch ray must miss the visual shape rather than the outer OBB");
+    }
+
+    @Test
+    void blockPickUsesSubBoxesWithoutChangingCoarsePhysicalBox() {
+        BlockState state = Blocks.OAK_STAIRS.defaultBlockState();
+        PlacementShape shape = PlacementShape.of(new BlockPlacement(CENTER, state, PlacementTransform.IDENTITY));
+        PlacementShape.LocalBox coarse = PlacementShape.LocalBox.of(state);
+        PlacementShape coarseShape = PlacementShape.of(CENTER, PlacementTransform.IDENTITY, coarse);
+
+        assertEquals(coarseShape.bounds(), shape.bounds());
+        assertEquals(coarseShape.collisionShape().bounds(), shape.collisionShape().bounds());
+        assertTrue(shape.intersects(new AABB(0.1, 0.7, 0.7, 0.2, 0.8, 0.8)));
+        assertTrue(shape.contains(new Vec3(0.5, 0.25, 0.25)));
+    }
+
+    @Test
+    void blockPickPrefilterCoversCactusTopAboveCoarseBox() {
+        BlockState state = Blocks.CACTUS.defaultBlockState();
+        PlacementShape shape = PlacementShape.of(
+                new BlockPlacement(CENTER, state, PlacementTransform.IDENTITY));
+
+        // Cactus collision is box(1,0,1,15,15,15) while its outline shape is box(1,0,1,15,16,15):
+        // around anchor (0.5,0.5,0.5) the coarse box tops out at 15/16 while the visual box
+        // reaches 1.0.
+        Vec3 from = new Vec3(-0.5, 0.96875, 0.5);
+        Vec3 to = new Vec3(1.5, 0.96875, 0.5);
+        AABB segmentBox = new AABB(from, to);
+        assertFalse(shape.intersects(segmentBox),
+                "cactus top band above 15/16 lies outside the collision-derived coarse box");
+        assertTrue(shape.intersectsPick(segmentBox),
+                "block pick prefilter must cover the visual top rim outside the coarse box");
+        PlacementShape.Hit hit = shape.clip(from, to).orElseThrow();
+        assertEquals(0.0625, hit.location().x, 1.0E-6);
+        assertEquals(0.96875, hit.location().y, 1.0E-6);
+        assertEquals(0.5, hit.location().z, 1.0E-6);
+        assertEquals(new Vec3(-1.0, 0.0, 0.0), hit.normal());
+
+        assertFalse(shape.intersectsPick(new AABB(0.2, 1.01, 0.4, 0.3, 1.05, 0.6)),
+                "block prefilter stays bounded by the visual sub-box union above the outline top");
+
+        PlacementTransform halfYaw = new PlacementTransform(
+                new PlacementRotation(0.0F, 45.0F, 0.0F), 0.5F);
+        PlacementShape rotated = PlacementShape.of(new BlockPlacement(CENTER, state, halfYaw));
+        Vec3 rotatedFrom = rotated.toBlockWorld(new Vec3(-0.5, 0.96875, 0.5));
+        Vec3 rotatedTo = rotated.toBlockWorld(new Vec3(1.5, 0.96875, 0.5));
+        AABB rotatedSegment = new AABB(rotatedFrom, rotatedTo);
+        assertTrue(rotated.intersectsPick(rotatedSegment));
+        assertFalse(rotated.intersects(rotatedSegment));
+        PlacementShape.Hit rotatedHit = rotated.clip(rotatedFrom, rotatedTo).orElseThrow();
+        Vec3 expectedRotated = rotated.toBlockWorld(new Vec3(0.0625, 0.96875, 0.5));
+        assertEquals(expectedRotated.x, rotatedHit.location().x, 1.0E-6);
+        assertEquals(expectedRotated.y, rotatedHit.location().y, 1.0E-6);
+        assertEquals(expectedRotated.z, rotatedHit.location().z, 1.0E-6);
+    }
+
+    @Test
+    void blockPickBoxesAndPrefilterIncludeSecondPartAndKeepConcaveNotches() {
+        BlockState foot = Blocks.RED_BED.defaultBlockState()
+                .setValue(BedBlock.FACING, Direction.EAST);
+        PlacementShape.SecondPart second = PlacementShape.secondPart(foot);
+        assertNotNull(second);
+        assertEquals(new Vec3(1.0, 0.0, 0.0), second.offset());
+
+        List<AABB> boxes = PlacementShape.blockPickBoxes(foot);
+        List<AABB> expected = new ArrayList<>();
+        for (AABB box : foot.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).toAabbs()) {
+            expected.add(new AABB(box.minX - 0.5, box.minY - 0.5, box.minZ - 0.5,
+                    box.maxX - 0.5, box.maxY - 0.5, box.maxZ - 0.5));
+        }
+        for (AABB box : second.state().getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).toAabbs()) {
+            expected.add(new AABB(
+                    box.minX + second.offset().x - 0.5,
+                    box.minY + second.offset().y - 0.5,
+                    box.minZ + second.offset().z - 0.5,
+                    box.maxX + second.offset().x - 0.5,
+                    box.maxY + second.offset().y - 0.5,
+                    box.maxZ + second.offset().z - 0.5));
+        }
+        assertEquals(expected.size(), boxes.size());
+        assertTrue(boxes.containsAll(expected), "shared pick boxes shift primary and second visual sub-boxes");
+
+        PlacementShape shape = PlacementShape.of(new BlockPlacement(CENTER, foot));
+        // Head BASE spans world y [3/16, 9/16] in the second cell: top-down strike lands at 9/16.
+        Vec3 headFrom = new Vec3(1.5, 2.0, 0.5);
+        Vec3 headTo = new Vec3(1.5, -1.0, 0.5);
+        assertTrue(shape.intersectsPick(new AABB(headFrom, headTo)));
+        PlacementShape.Hit headHit = shape.clip(headFrom, headTo).orElseThrow();
+        assertEquals(1.5, headHit.location().x, 1.0E-6);
+        assertEquals(9.0 / 16.0, headHit.location().y, 1.0E-6);
+        assertEquals(0.5, headHit.location().z, 1.0E-6);
+        assertEquals(new Vec3(0.0, 1.0, 0.0), headHit.normal());
+
+        // Between the legs at x=0.5 and below the base (y=0.1 < 3/16) the ray crosses the concave
+        // leg notch of both parts: the conservative prefilter admits it and clip still misses.
+        Vec3 notchFrom = new Vec3(0.5, 0.1, -0.5);
+        Vec3 notchTo = new Vec3(0.5, 0.1, 2.5);
+        assertTrue(shape.intersectsPick(new AABB(notchFrom, notchTo)),
+                "conservative prefilter may admit the union AABB's concave gaps");
+        assertTrue(shape.clip(notchFrom, notchTo).isEmpty(),
+                "prefilter coverage must not turn the leg notch into a false hit");
+
+        assertFalse(shape.intersectsPick(new AABB(2.2, 0.2, 0.2, 2.3, 0.3, 0.3)),
+                "prefilter still rejects segments wholly past the second part's far side");
+    }
+
+    @Test
+    void itemPickPrefilterKeepsQuadBoundsAndEmptyGridCoarseFallback() {
+        ItemGeometry.PickQuad quad = new ItemGeometry.PickQuad(
+                new Vec3(0.4, 0.05, 0.05), new Vec3(0.4, 0.15, 0.05),
+                new Vec3(0.4, 0.15, 0.15), new Vec3(0.4, 0.05, 0.15));
+        ItemPlacement quadItem = new ItemPlacement(
+                CENTER, new ItemStack(Items.APPLE), PlacementTransform.IDENTITY,
+                new ItemGeometry(new Vec3(0.2, 0.2, 0.2), 1.0F, List.of(quad)));
+        PlacementShape quadShape = PlacementShape.of(quadItem);
+        AABB protruding = new AABB(0.85, 0.56, 0.56, 0.95, 0.66, 0.66);
+        assertTrue(quadShape.intersectsPick(protruding));
+        assertFalse(quadShape.intersectsPick(new AABB(0.2, 0.8, 0.2, 0.25, 0.85, 0.25)));
+
+        ItemPlacement emptyItem = new ItemPlacement(
+                CENTER, new ItemStack(Items.APPLE), PlacementTransform.IDENTITY,
+                new ItemGeometry(new Vec3(0.25, 0.5, 0.5), 1.0F, List.of()));
+        PlacementShape emptyShape = PlacementShape.of(emptyItem);
+        for (AABB probe : List.of(
+                new AABB(0.2, 0.2, 0.2, 0.4, 0.4, 0.4),
+                new AABB(0.6, 0.2, 0.2, 0.8, 0.4, 0.4),
+                new AABB(-0.2, 0.2, 0.2, 0.1, 0.4, 0.4))) {
+            assertEquals(emptyShape.intersects(probe), emptyShape.intersectsPick(probe),
+                    "an empty item pick grid keeps the coarse box prefilter");
+        }
+    }
+
+    @Test
+    void itemPickQuadsClipNearestTriangleAndMapNormalToWorld() {
+        ItemGeometry.PickQuad quad = new ItemGeometry.PickQuad(
+                new Vec3(0.0, 0.2, 0.2), new Vec3(0.0, 0.4, 0.2),
+                new Vec3(0.0, 0.4, 0.4), new Vec3(0.0, 0.2, 0.4));
+        ItemGeometry geometry = new ItemGeometry(new Vec3(0.5, 0.5, 0.5), 1.0F, List.of(quad));
+        ItemPlacement placement = new ItemPlacement(
+                CENTER, new ItemStack(Items.APPLE), PlacementTransform.IDENTITY, geometry);
+        PlacementShape shape = PlacementShape.of(placement);
+
+        assertTrue(shape.clip(new Vec3(-0.5, 0.5, 0.5), new Vec3(1.5, 0.5, 0.5)).isEmpty(),
+                "the hole beside the quad must miss even though the coarse box covers it");
+
+        PlacementShape.Hit hit = shape.clip(new Vec3(-0.5, 0.8, 0.8), new Vec3(1.5, 0.8, 0.8)).orElseThrow();
+        assertEquals(0.5, hit.location().x, 1.0E-6);
+        assertEquals(0.8, hit.location().y, 1.0E-6);
+        assertEquals(0.8, hit.location().z, 1.0E-6);
+        assertEquals(new Vec3(-1.0, 0.0, 0.0), hit.normal());
+    }
+
+    @Test
+    void itemPickQuadHitAndExitRotateAndScaleWithThePlacement() {
+        ItemGeometry.PickQuad quad = new ItemGeometry.PickQuad(
+                new Vec3(0.0, 0.2, 0.2), new Vec3(0.0, 0.4, 0.2),
+                new Vec3(0.0, 0.4, 0.4), new Vec3(0.0, 0.2, 0.4));
+        ItemGeometry geometry = new ItemGeometry(new Vec3(0.5, 0.5, 0.5), 1.0F, List.of(quad));
+        PlacementTransform halfYaw = new PlacementTransform(
+                new PlacementRotation(0.0F, 45.0F, 0.0F), 0.5F);
+        ItemPlacement placement = new ItemPlacement(
+                CENTER, new ItemStack(Items.APPLE), halfYaw, geometry);
+        PlacementShape shape = PlacementShape.of(placement);
+
+        Vec3 localFrom = shape.toBlockWorld(new Vec3(-1.0, 0.8, 0.8));
+        Vec3 localTo = shape.toBlockWorld(new Vec3(2.0, 0.8, 0.8));
+        PlacementShape.Hit hit = shape.clip(localFrom, localTo).orElseThrow();
+        assertEquals(0.5 + 0.15 * COS45, hit.location().x, 1.0E-6);
+        assertEquals(0.65, hit.location().y, 1.0E-6);
+        assertEquals(0.5 + 0.15 * COS45, hit.location().z, 1.0E-6);
+        assertEquals(-COS45, hit.normal().x, 1.0E-6);
+        assertEquals(0.0, hit.normal().y, 1.0E-6);
+        assertEquals(COS45, hit.normal().z, 1.0E-6);
+
+        Vec3 eyeInside = shape.toBlockWorld(new Vec3(0.25, 0.8, 0.8));
+        PlacementShape.Hit exit = shape.clip(eyeInside, localTo).orElseThrow();
+        assertEquals(hit.location().x, exit.location().x, 1.0E-6);
+        assertEquals(hit.location().y, exit.location().y, 1.0E-6);
+        assertEquals(hit.location().z, exit.location().z, 1.0E-6);
+        assertEquals(COS45, exit.normal().x, 1.0E-6);
+        assertEquals(0.0, exit.normal().y, 1.0E-6);
+        assertEquals(-COS45, exit.normal().z, 1.0E-6);
+    }
+
+    @Test
+    void itemWithEmptyPickGridFallsBackToCoarseBox() {
+        ItemGeometry geometry = new ItemGeometry(new Vec3(0.25, 0.5, 0.5), 1.0F, List.of());
+        ItemPlacement placement = new ItemPlacement(
+                CENTER, new ItemStack(Items.APPLE), PlacementTransform.IDENTITY, geometry);
+        PlacementShape.Hit hit = PlacementShape.of(placement)
+                .clip(new Vec3(-1.0, 0.5, 0.5), new Vec3(2.0, 0.5, 0.5)).orElseThrow();
+        assertEquals(0.25, hit.location().x, 1.0E-6);
+        assertEquals(new Vec3(-1.0, 0.0, 0.0), hit.normal());
+    }
+
+    @Test
+    void pickPrefilterBoundsQuadsWithoutWideningCoarsePhysicsBox() {
+        ItemGeometry.PickQuad quad = new ItemGeometry.PickQuad(
+                new Vec3(0.4, 0.05, 0.05), new Vec3(0.4, 0.15, 0.05),
+                new Vec3(0.4, 0.15, 0.15), new Vec3(0.4, 0.05, 0.15));
+        ItemPlacement placement = new ItemPlacement(
+                CENTER, new ItemStack(Items.APPLE), PlacementTransform.IDENTITY,
+                new ItemGeometry(new Vec3(0.2, 0.2, 0.2), 1.0F, List.of(quad)));
+        PlacementShape shape = PlacementShape.of(placement);
+
+        Vec3 from = new Vec3(0.95, 0.6, 0.6);
+        Vec3 to = new Vec3(0.85, 0.6, 0.6);
+        AABB segmentBox = new AABB(from, to);
+        assertTrue(shape.intersectsPick(segmentBox));
+        assertFalse(shape.intersectsPick(new AABB(0.3, 0.6, 0.6, 0.7, 0.6, 0.6)),
+                "pick prefilter must stay tight enough to reject segments off the quad grid");
+        assertFalse(shape.intersectsPick(new AABB(0.85, 0.85, 0.6, 0.95, 0.85, 0.6)),
+                "pick prefilter must stay tight enough to reject segments off the quad grid");
+        assertFalse(shape.intersects(segmentBox),
+                "coarse physics OBB and its intersects prefilter must not grow to cover protruding quads");
+        assertEquals(new AABB(0.3, 0.3, 0.3, 0.7, 0.7, 0.7), shape.bounds());
+        assertTrue(shape.clip(from, to).isPresent());
+    }
+
+    @Test
+    void rotatedAndScaledPickPrefilterMatchesProtrudingQuadHits() {
+        ItemGeometry.PickQuad quad = new ItemGeometry.PickQuad(
+                new Vec3(0.4, 0.05, 0.05), new Vec3(0.4, 0.15, 0.05),
+                new Vec3(0.4, 0.15, 0.15), new Vec3(0.4, 0.05, 0.15));
+        PlacementTransform halfYaw = new PlacementTransform(
+                new PlacementRotation(0.0F, 45.0F, 0.0F), 0.5F);
+        ItemPlacement placement = new ItemPlacement(
+                CENTER, new ItemStack(Items.APPLE), halfYaw,
+                new ItemGeometry(new Vec3(0.2, 0.2, 0.2), 1.0F, List.of(quad)));
+        PlacementShape shape = PlacementShape.of(placement);
+
+        Vec3 localFrom = shape.toBlockWorld(new Vec3(1.3, 0.6, 0.6));
+        Vec3 localTo = shape.toBlockWorld(new Vec3(0.8, 0.6, 0.6));
+        Optional<PlacementShape.Hit> hit = shape.clip(localFrom, localTo);
+        assertTrue(hit.isPresent());
+        Vec3 expectedLocation = shape.toBlockWorld(new Vec3(0.9, 0.6, 0.6));
+        assertEquals(expectedLocation.x, hit.get().location().x, 1.0E-6);
+        assertEquals(expectedLocation.y, hit.get().location().y, 1.0E-6);
+        assertEquals(expectedLocation.z, hit.get().location().z, 1.0E-6);
+        assertTrue(shape.intersectsPick(new AABB(localFrom, localTo)));
+        assertFalse(shape.intersects(new AABB(localFrom, localTo)));
     }
 
     @Test

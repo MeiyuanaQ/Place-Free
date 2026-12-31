@@ -499,6 +499,25 @@ public final class PlacementService {
     }
 
     /**
+     * Target-bound START: the server re-picks its own ray and requires the claimed record to
+     * equal that pick in full and still exist in chunk storage. A repeated or stale START for
+     * an already-removed placement never falls through to whatever sits behind it.
+     */
+    public static Optional<Placement> startBreaking(
+            ServerLevel level, Player player, @Nullable Placement target) {
+        if (target == null) {
+            return Optional.empty();
+        }
+        HitResult hit = player.pick(player.blockInteractionRange(), 1.0F, false);
+        PlacementTargeting.Target picked = PlacementTargeting.pick(level, player, hit).orElse(null);
+        if (picked == null || !target.equals(picked.placement()) || !isStoredRecord(level, target)) {
+            return Optional.empty();
+        }
+        ItemStack tool = player.getMainHandItem();
+        return startBreakingPicked(level, player, picked.placement(), tool);
+    }
+
+    /**
      * Survival release: re-pick the current target and tool, then apply the vanilla delayed-break
      * threshold {@code progress * (elapsed + 1) >= 0.7}. Any mismatch only clears the session.
      */
@@ -517,21 +536,38 @@ public final class PlacementService {
     }
 
     /**
+     * Target-bound STOP: every STOP consumes the active session at entry, so a target or ray
+     * mismatch terminates the session without breaking. Only a claim equal to the session's
+     * target (and still matching the server's own ray pick and stored record) breaks.
+     */
+    public static Optional<Placement> stopBreaking(
+            ServerLevel level, Player player, @Nullable Placement target) {
+        BreakSession session = BREAK_SESSIONS.remove(player.getUUID());
+        if (session == null || target == null || !session.target().equals(target)) {
+            return Optional.empty();
+        }
+        HitResult hit = player.pick(player.blockInteractionRange(), 1.0F, false);
+        Optional<PlacementTargeting.Target> current = PlacementTargeting.pick(level, player, hit);
+        if (current.isEmpty() || !current.get().placement().equals(session.target())
+                || !isStoredRecord(level, session.target())) {
+            return Optional.empty();
+        }
+        ItemStack tool = player.getMainHandItem();
+        return finishBreaking(level, player, session, tool);
+    }
+
+    /**
      * Server-authoritative item use: the claim names the target center only, never a client stack
-     * or count. The server re-picks from the player's own ray. Ordinary use takes one; sneaking
-     * use restocks a matching, non-full placement from the authoritative main hand, otherwise it
-     * takes half (rounded down, at least one). Retrieval is atomic and a full inventory changes
-     * nothing.
+     * or count. The server re-picks from the player's own ray and retrieves that re-picked record
+     * when its center matches the claim. Ordinary use takes one; sneaking use restocks a matching,
+     * non-full placement from the authoritative main hand, otherwise it takes half (rounded down,
+     * at least one). Retrieval is atomic and a full inventory changes nothing.
      */
     public static Optional<Placement> retrieveOne(
             ServerLevel level, ServerPlayer player, PlacementRetrieveRequestPayload payload) {
         PlacementPos center = payload.center();
         ChunkPos chunkPos = center.chunkPos();
-        LevelChunk chunk = level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, false);
-        if (chunk == null) {
-            return Optional.empty();
-        }
-        if (!(storedAt(chunk, center) instanceof ItemPlacement item)) {
+        if (level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, false) == null) {
             return Optional.empty();
         }
         HitResult hit = player.pick(player.blockInteractionRange(), 1.0F, false);
@@ -540,7 +576,7 @@ public final class PlacementService {
                 || !picked.center().equals(center)) {
             return Optional.empty();
         }
-        return PlacementCommit.retrieveOne(level, player, item, offFieldOutline(item), player.isShiftKeyDown());
+        return PlacementCommit.retrieveOne(level, player, picked, offFieldOutline(picked), player.isShiftKeyDown());
     }
 
     /**
@@ -667,6 +703,16 @@ public final class PlacementService {
                         .orElse(false);
     }
 
+    /** Whether the exact full placement record (not just its center) is stored in its chunk. */
+    private static boolean isStoredRecord(ServerLevel level, Placement placement) {
+        ChunkPos chunkPos = placement.center().chunkPos();
+        LevelChunk chunk = level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, false);
+        return chunk != null
+                && PlacementStorage.existing(chunk)
+                        .map(storage -> storage.placements().contains(placement))
+                        .orElse(false);
+    }
+
     /** The stored record at the exact center, or null. */
     @Nullable
     private static Placement storedAt(LevelChunk chunk, PlacementPos center) {
@@ -751,10 +797,13 @@ public final class PlacementService {
 
     /**
      * Server-authoritative selection transform write-back (server-transform-selection), accepted
-     * in any game mode. Identity is optimistic concurrency: the wire original — the placement's
-     * id and original pose in one record — must equal the origin chunk's stored record by
-     * {@link Placement#equals}; a replayed or forged original, or a record another writer already
-     * moved, finds no match and is dropped. The server player's eye must also sit within
+     * in any game mode. Identity is optimistic concurrency on content and pose: for an item
+     * placement the wire original's center, transform, rememberOutline, stack and count must
+     * match the origin chunk's stored record, ignoring geometry so a pure geometry upgrade
+     * cannot reject a stale-geometry original; block placements still match by
+     * {@link Placement#equals}. The rebuild keeps the stored record's latest geometry. A
+     * replayed or forged original, or a record another writer already moved, finds no match
+     * and is dropped. The server player's eye must also sit within
      * {@code blockInteractionRange} of both the original and requested target centers.
      * Every rejection snapshots the origin chunk so the operating client snaps back to the stored
      * pose. An accepted record writes back on both ends of a chunk crossing (the target chunk must
@@ -767,7 +816,10 @@ public final class PlacementService {
         if (withinTransformReach(player.getEyePosition(), player.blockInteractionRange(), payload)) {
             ChunkPos originChunk = original.center().chunkPos();
             LevelChunk chunk = level.getChunkSource().getChunk(originChunk.x, originChunk.z, false);
-            Placement stored = chunk == null ? null : findStored(chunk, original);
+            Optional<PlacementStorage> storage = chunk == null
+                    ? Optional.empty() : PlacementStorage.existing(chunk);
+            Placement stored = storage.isEmpty()
+                    ? null : findTransformMatch(storage.get().placements(), original);
             if (stored != null) {
                 Optional<Placement> rebuilt = transformedRecord(stored, payload);
                 if (rebuilt.isPresent()) {
@@ -811,6 +863,92 @@ public final class PlacementService {
         ItemPlacement item = (ItemPlacement) stored;
         return Optional.of(new ItemPlacement(
                 center, item.stack(), sanitized, item.geometry(), stored.rememberOutline()));
+    }
+
+    /**
+     * Idempotent geometry upgrade: the wire names the full stored record (optimistic
+     * concurrency) and supplies a valid current-revision snapshot. Permission and eye reach
+     * gate the write, only an already-loaded chunk is read, and the replacement is rebuilt
+     * from the stored record so only geometry changes. A replayed or stale original fails
+     * the storage CAS and neither writes nor broadcasts.
+     */
+    public static Optional<Placement> upgradeGeometry(
+            ServerLevel level, ServerPlayer player, PlacementGeometryUpgradePayload payload) {
+        Placement original = payload.original();
+        if (!canFreePlace(player)
+                || !canUpgradeGeometry(player.gameMode.getGameModeForPlayer(), player.getEyePosition(),
+                        player.blockInteractionRange(), original.center())) {
+            return Optional.empty();
+        }
+        ChunkPos chunkPos = original.center().chunkPos();
+        LevelChunk chunk = level.getChunkSource().getChunk(chunkPos.x, chunkPos.z, false);
+        if (chunk == null) {
+            return Optional.empty();
+        }
+        PlacementStorage storage = PlacementStorage.existing(chunk).orElse(null);
+        if (storage == null) {
+            return Optional.empty();
+        }
+        Placement stored = findStored(chunk, original);
+        if (!(stored instanceof ItemPlacement storedItem)) {
+            return Optional.empty();
+        }
+        Optional<ItemPlacement> rebuilt = upgradedGeometryRecord(storedItem, payload);
+        return rebuilt.flatMap(record -> PlacementCommit.upgradeGeometry(level, storage, storedItem, record));
+    }
+
+    /** Game-mode permission plus the strict eye-to-center reach check, pure for headless tests. */
+    static boolean canUpgradeGeometry(GameType gameType, Vec3 eye, double range, PlacementPos center) {
+        return canFreePlace(gameType) && PlacementTargeting.withinReach(eye, range, center);
+    }
+
+    /**
+     * The upgraded item record rebuilt from stored center/stack/transform/rememberOutline with
+     * only geometry replaced, or empty when the claim is not the exact stored item record, the
+     * stored geometry is already at or past the supplied revision (monotonic gate, so a
+     * CURRENT original cannot re-upgrade CURRENT geometry), or the supplied geometry is
+     * missing, invalid or not at {@link ItemGeometry#CURRENT_REVISION}.
+     */
+    static Optional<ItemPlacement> upgradedGeometryRecord(Placement stored, PlacementGeometryUpgradePayload payload) {
+        if (!(stored instanceof ItemPlacement item)
+                || !(payload.original() instanceof ItemPlacement)
+                || !item.equals(payload.original())) {
+            return Optional.empty();
+        }
+        ItemGeometry geometry = payload.geometry();
+        if (geometry == null || !geometry.isValid() || geometry.revision() != ItemGeometry.CURRENT_REVISION) {
+            return Optional.empty();
+        }
+        ItemGeometry current = item.geometry();
+        if (current != null && current.revision() >= geometry.revision()) {
+            return Optional.empty();
+        }
+        return Optional.of(new ItemPlacement(
+                item.center(), item.stack(), item.transform(), geometry, item.rememberOutline()));
+    }
+
+    /**
+     * Transform CAS lookup: item center, transform, rememberOutline, stack item/components and
+     * count must match, ignoring geometry so a concurrent geometry upgrade does not reject the
+     * write; block placements keep exact {@link Placement#equals}. Returns the stored record so
+     * the rebuild uses its latest geometry and removal targets the stored entry.
+     */
+    @Nullable
+    static Placement findTransformMatch(List<Placement> placements, Placement original) {
+        for (Placement placement : placements) {
+            if (placement instanceof BlockPlacement && placement.equals(original)) {
+                return placement;
+            }
+            if (placement instanceof ItemPlacement a && original instanceof ItemPlacement b
+                    && a.center().equals(b.center())
+                    && a.transform().equals(b.transform())
+                    && a.rememberOutline() == b.rememberOutline()
+                    && ItemStack.isSameItemSameComponents(a.stack(), b.stack())
+                    && a.stack().getCount() == b.stack().getCount()) {
+                return placement;
+            }
+        }
+        return null;
     }
 
     @Nullable

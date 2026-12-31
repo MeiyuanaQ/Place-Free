@@ -66,18 +66,13 @@ public final class PlacementStorage {
     }
 
     /**
-     * Client single-record upsert: an existing record at the same center is replaced in place,
-     * a new center appends. Repeated placed packets for one cell never stack duplicates.
+     * Client single-record upsert: an equal full record is an idempotent in-place no-op, while
+     * a different record at the same center appends so same-center records coexist.
      */
     public void addOrReplace(Placement placement) {
-        for (int i = 0; i < this.placements.size(); i++) {
-            if (this.placements.get(i).center().equals(placement.center())) {
-                this.placements.set(i, placement);
-                this.chunk.setUnsaved(true);
-                return;
-            }
+        if (!this.placements.contains(placement)) {
+            add(placement);
         }
-        add(placement);
     }
 
     /** Whether this layer owns any real placement in the target section, without a snapshot. */

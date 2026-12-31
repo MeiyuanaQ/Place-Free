@@ -2,8 +2,11 @@ package com.youthxin.placefree.placement;
 
 import javax.annotation.Nullable;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import net.minecraft.core.BlockPos;
@@ -24,20 +27,24 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.joml.Quaternionf;
 
 /**
- * The geometry of one placement (ADR-0003): an oriented box in world space, plus the 1/16
- * voxelization the vanilla collision iteration consumes. All transform math lives here.
+ * The geometry of one placement (ADR-0003): a coarse oriented box in world space, the finer
+ * pick surface, and the 1/16 voxelization the vanilla collision iteration consumes. All transform
+ * math lives here.
  *
  * <p>The box is a {@link LocalBox}: per-axis half extents plus a local center offset around
- * the placement's anchor center. The transform scales both, then rotates them; every formula
- * below consumes that oriented box. {@link LocalBox#of(BlockState)} derives the box from the
- * placement state's collision shape (issue 37), falling back to the visual shape whenever that
- * collision shape is empty; {@link #hasCollision(BlockState)} separately determines whether the
- * placement participates in physical collision queries. The unit cube ({@link LocalBox#UNIT_CUBE})
- * is the full-block case.
+ * the placement's anchor center. The transform scales both, then rotates them; physics and
+ * face-against placement consume that oriented box. {@link LocalBox#of(BlockState)} derives the box
+ * from the placement state's collision shape (issue 37), falling back to the visual shape whenever
+ * that collision shape is empty; {@link #hasCollision(BlockState)} separately determines whether
+ * the placement participates in physical collision queries. The unit cube
+ * ({@link LocalBox#UNIT_CUBE}) is the full-block case.
  *
  * <ul>
- *   <li>{@link #clip}, {@link #placeAgainst}, {@link #intersects} and the outline are the
- *       <b>exact OBB</b>: a rotated face is struck at its real plane and placed against flush.
+ *   <li>{@link #clip} strikes a {@link BlockPlacement}'s visual {@code getShape} sub-boxes or an
+ *       {@link ItemPlacement}'s measured pick quads (falling back to the box for an empty grid).
+ *       {@link #placeAgainst} and {@link #intersects} stay on the coarse oriented box; ray picking
+ *       prefilters with {@link #intersectsPick}, which bounds the block visual sub-boxes or the item
+ *       pick quads when present and falls back to the coarse box otherwise.
  *   <li>{@link #collisionShape} is the <b>voxelized OBB</b>: the same box sampled on the world
  *       1/16 lattice, so physics stays compatible with vanilla's axis-aligned collision code.
  *       The two differ by at most 1/16 of a block.
@@ -61,6 +68,8 @@ public final class PlacementShape {
     public static final double MAX_BOUND_RADIUS = 0.5 * MAX_SCALE * Math.sqrt(3.0) + VOXEL_PROTRUSION;
 
     private static final double EPSILON = 1.0E-7;
+    /** Local-unit margin on the pick-quad bounding box so the pick prefilter stays conservative. */
+    private static final double PICK_BOUNDS_MARGIN = 1.0E-5;
     private static final int MAX_CACHED_TEMPLATES = 64;
     private static final Map<TemplateKey, VoxelShape> VOXEL_TEMPLATES = Collections.synchronizedMap(
             new LinkedHashMap<>(16, 0.75F, true) {
@@ -185,6 +194,13 @@ public final class PlacementShape {
     private final Vec3 offset;
     private final PlacementTransform transform;
     private final LocalBox localBox;
+    /** Non-null when picking clips this state's visual sub-boxes instead of the coarse box. */
+    @Nullable private final BlockState pickState;
+    private final List<ItemGeometry.PickQuad> pickQuads;
+    /** Scaled local half extents of the pick geometry's local AABB; null when it has no bounds. */
+    @Nullable private final Vec3 pickHalfExtents;
+    /** Scaled local offset of the pick geometry's AABB center from the anchor. */
+    @Nullable private final Vec3 pickOffset;
 
     private PlacementShape(
             Vec3 center,
@@ -192,7 +208,9 @@ public final class PlacementShape {
             Vec3 halfExtents,
             Vec3 offset,
             PlacementTransform transform,
-            LocalBox localBox) {
+            LocalBox localBox,
+            @Nullable BlockState pickState,
+            List<ItemGeometry.PickQuad> pickQuads) {
         this.center = center;
         this.axisX = axes[0];
         this.axisY = axes[1];
@@ -201,13 +219,79 @@ public final class PlacementShape {
         this.offset = offset;
         this.transform = transform;
         this.localBox = localBox;
+        this.pickState = pickState;
+        this.pickQuads = pickQuads;
+        double scale = transform.scale();
+        if (pickState != null) {
+            List<AABB> boxes = blockPickBoxes(pickState);
+            if (boxes.isEmpty()) {
+                this.pickHalfExtents = null;
+                this.pickOffset = null;
+            } else {
+                AABB bounds = boxes.get(0);
+                for (int i = 1; i < boxes.size(); i++) {
+                    bounds = bounds.minmax(boxes.get(i));
+                }
+                this.pickHalfExtents = new Vec3(
+                        bounds.getXsize() * 0.5 * scale + PICK_BOUNDS_MARGIN,
+                        bounds.getYsize() * 0.5 * scale + PICK_BOUNDS_MARGIN,
+                        bounds.getZsize() * 0.5 * scale + PICK_BOUNDS_MARGIN);
+                Vec3 boxCenter = bounds.getCenter();
+                this.pickOffset = new Vec3(
+                        boxCenter.x * scale, boxCenter.y * scale, boxCenter.z * scale);
+            }
+        } else if (pickQuads.isEmpty()) {
+            this.pickHalfExtents = null;
+            this.pickOffset = null;
+        } else {
+            double minX = Double.POSITIVE_INFINITY;
+            double minY = Double.POSITIVE_INFINITY;
+            double minZ = Double.POSITIVE_INFINITY;
+            double maxX = Double.NEGATIVE_INFINITY;
+            double maxY = Double.NEGATIVE_INFINITY;
+            double maxZ = Double.NEGATIVE_INFINITY;
+            for (ItemGeometry.PickQuad quad : pickQuads) {
+                for (Vec3 v : new Vec3[] {quad.a(), quad.b(), quad.c(), quad.d()}) {
+                    minX = Math.min(minX, v.x);
+                    minY = Math.min(minY, v.y);
+                    minZ = Math.min(minZ, v.z);
+                    maxX = Math.max(maxX, v.x);
+                    maxY = Math.max(maxY, v.y);
+                    maxZ = Math.max(maxZ, v.z);
+                }
+            }
+            this.pickHalfExtents = new Vec3(
+                    (maxX - minX) * 0.5 * scale + PICK_BOUNDS_MARGIN,
+                    (maxY - minY) * 0.5 * scale + PICK_BOUNDS_MARGIN,
+                    (maxZ - minZ) * 0.5 * scale + PICK_BOUNDS_MARGIN);
+            this.pickOffset = new Vec3(
+                    (minX + maxX) * 0.5 * scale,
+                    (minY + maxY) * 0.5 * scale,
+                    (minZ + maxZ) * 0.5 * scale);
+        }
     }
 
     public static PlacementShape of(Placement placement) {
+        if (placement instanceof BlockPlacement block) {
+            return of(block.center(), block.transform(), block.localBox(), block.state(), List.of());
+        }
+        if (placement instanceof ItemPlacement item && item.geometry() != null
+                && !item.geometry().pickQuads().isEmpty()) {
+            return of(item.center(), item.transform(), item.localBox(), null, item.geometry().pickQuads());
+        }
         return of(placement.center(), placement.transform(), placement.localBox());
     }
 
     public static PlacementShape of(PlacementPos center, PlacementTransform transform, LocalBox box) {
+        return of(center, transform, box, null, List.of());
+    }
+
+    private static PlacementShape of(
+            PlacementPos center,
+            PlacementTransform transform,
+            LocalBox box,
+            @Nullable BlockState pickState,
+            List<ItemGeometry.PickQuad> pickQuads) {
         double scale = transform.scale();
         return new PlacementShape(
                 new Vec3(center.blockX(), center.blockY(), center.blockZ()),
@@ -215,7 +299,9 @@ public final class PlacementShape {
                 box.halfExtents().scale(scale),
                 box.offset().scale(scale),
                 transform,
-                box);
+                box,
+                pickState,
+                pickQuads);
     }
 
     /** Exact world-space bounding box of the oriented box. */
@@ -223,6 +309,19 @@ public final class PlacementShape {
         Vec3 extent = this.extent();
         Vec3 boxCenter = this.boxCenter();
         return new AABB(boxCenter.subtract(extent), boxCenter.add(extent));
+    }
+
+    /**
+     * Conservative prefilter for the placement's pick surface: bounds the block's visual sub-boxes
+     * (including its derived second part) or the item pick quads' local AABB (transformed to world)
+     * when non-empty, and falls back to the coarse box for an empty item grid. Sub-boxes or quads
+     * outside the coarse physics box are still reached; physics stays on {@link #intersects}.
+     */
+    public boolean intersectsPick(AABB box) {
+        if (this.pickHalfExtents == null || this.pickOffset == null) {
+            return intersects(box);
+        }
+        return intersectsOriented(box, this.pickHalfExtents, this.pickOffset);
     }
 
     public boolean contains(Vec3 point) {
@@ -233,74 +332,221 @@ public final class PlacementShape {
     }
 
     /**
-     * First surface strike along the segment, or empty when it misses. A ray that starts inside
-     * the box has no entry face, so the exit face and its outward normal are returned instead:
-     * placing against it puts the new block outside, never back into the one the eye is in.
+     * First surface strike along the segment on the placement's pick geometry, or empty when it
+     * misses. A ray that starts inside returns the exit face and its outward normal instead of an
+     * entry face, so placing against it puts the new block outside.
      */
     public Optional<Hit> clip(Vec3 from, Vec3 to) {
         Vec3 delta = to.subtract(from);
-        Vec3 origin = this.toLocal(from.subtract(this.center));
-        Vec3 direction = this.toLocal(delta);
-        double[] o = {origin.x, origin.y, origin.z};
-        double[] d = {direction.x, direction.y, direction.z};
-        double[] lo = {
-            this.offset.x - this.halfExtents.x,
-            this.offset.y - this.halfExtents.y,
-            this.offset.z - this.halfExtents.z
-        };
-        double[] hi = {
-            this.offset.x + this.halfExtents.x,
-            this.offset.y + this.halfExtents.y,
-            this.offset.z + this.halfExtents.z
-        };
-        double entry = 0.0;
-        double exit = 1.0;
-        int entryAxis = -1;
-        double entrySign = 0.0;
-        int exitAxis = -1;
-        double exitSign = 0.0;
-        for (int axis = 0; axis < 3; axis++) {
-            if (Math.abs(d[axis]) < EPSILON) {
-                if (o[axis] < lo[axis] || o[axis] > hi[axis]) {
-                    return Optional.empty();
+        double inverseScale = 1.0 / this.transform.scale();
+        Vec3 origin = this.toLocal(from.subtract(this.center)).scale(inverseScale);
+        Vec3 direction = this.toLocal(delta).scale(inverseScale);
+        if (!this.pickQuads.isEmpty()) {
+            Optional<LocalHit> hit = clipQuads(this.pickQuads, origin, direction, this.contains(from));
+            return hit.map(local -> new Hit(
+                    from.add(delta.scale(local.t())), this.fromLocal(local.normal()).normalize()));
+        }
+        List<AABB> boxes = this.pickState != null
+                ? blockPickBoxes(this.pickState)
+                : List.of(new AABB(
+                        this.localBox.offset().x - this.localBox.halfExtents().x,
+                        this.localBox.offset().y - this.localBox.halfExtents().y,
+                        this.localBox.offset().z - this.localBox.halfExtents().z,
+                        this.localBox.offset().x + this.localBox.halfExtents().x,
+                        this.localBox.offset().y + this.localBox.halfExtents().y,
+                        this.localBox.offset().z + this.localBox.halfExtents().z));
+        Optional<LocalHit> hit = clipBoxes(boxes, origin, direction);
+        return hit.map(local -> new Hit(
+                from.add(delta.scale(local.t())), this.fromLocal(local.normal()).normalize()));
+    }
+
+    /**
+     * Local AABBs of a block state's visual {@code getShape} sub-boxes plus its derived second
+     * part's sub-boxes, shifted from vanilla's corner-based cell coordinates by {@code -0.5} into
+     * anchor-centered local coordinates. Shared by {@link #clip}, {@link #intersectsPick} bounds
+     * and the pick outline renderer.
+     */
+    public static List<AABB> blockPickBoxes(BlockState state) {
+        List<AABB> boxes = new ArrayList<>();
+        addShifted(boxes, state.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).toAabbs(), -0.5, -0.5, -0.5);
+        SecondPart second = secondPart(state);
+        if (second != null) {
+            Vec3 offset = second.offset();
+            addShifted(boxes, second.state().getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).toAabbs(),
+                    offset.x - 0.5, offset.y - 0.5, offset.z - 0.5);
+        }
+        return boxes;
+    }
+
+    private static void addShifted(List<AABB> target, List<AABB> source, double dx, double dy, double dz) {
+        for (AABB box : source) {
+            target.add(new AABB(box.minX + dx, box.minY + dy, box.minZ + dz,
+                    box.maxX + dx, box.maxY + dy, box.maxZ + dz));
+        }
+    }
+
+    private record LocalHit(double t, Vec3 normal) {
+    }
+
+    private record BoxSpan(double start, double end, @Nullable Vec3 startNormal, @Nullable Vec3 endNormal) {
+    }
+
+    /** Ray interval against the union of local boxes: entry from outside, exit face from inside. */
+    private static Optional<LocalHit> clipBoxes(List<AABB> boxes, Vec3 origin, Vec3 direction) {
+        List<BoxSpan> spans = new ArrayList<>();
+        for (AABB box : boxes) {
+            double[] o = {origin.x, origin.y, origin.z};
+            double[] d = {direction.x, direction.y, direction.z};
+            double[] lo = {box.minX, box.minY, box.minZ};
+            double[] hi = {box.maxX, box.maxY, box.maxZ};
+            double entry = 0.0;
+            double exit = 1.0;
+            int entryAxis = -1;
+            double entrySign = 0.0;
+            int exitAxis = -1;
+            double exitSign = 0.0;
+            boolean missed = false;
+            for (int axis = 0; axis < 3; axis++) {
+                if (Math.abs(d[axis]) < EPSILON) {
+                    if (o[axis] < lo[axis] || o[axis] > hi[axis]) {
+                        missed = true;
+                        break;
+                    }
+                    continue;
+                }
+                double inverse = 1.0 / d[axis];
+                double near = (lo[axis] - o[axis]) * inverse;
+                double far = (hi[axis] - o[axis]) * inverse;
+                double nearSign = -1.0;
+                double farSign = 1.0;
+                if (near > far) {
+                    double swap = near;
+                    near = far;
+                    far = swap;
+                    nearSign = 1.0;
+                    farSign = -1.0;
+                }
+                if (near > entry) {
+                    entry = near;
+                    entryAxis = axis;
+                    entrySign = nearSign;
+                }
+                if (far < exit) {
+                    exit = far;
+                    exitAxis = axis;
+                    exitSign = farSign;
+                }
+                if (entry > exit) {
+                    missed = true;
+                    break;
+                }
+            }
+            if (missed) {
+                continue;
+            }
+            Vec3 startNormal = entryAxis >= 0 ? unitAxis(entryAxis, entrySign) : null;
+            Vec3 endNormal = exitAxis >= 0 ? unitAxis(exitAxis, exitSign) : null;
+            spans.add(new BoxSpan(entry, exit, startNormal, endNormal));
+        }
+        if (spans.isEmpty()) {
+            return Optional.empty();
+        }
+        spans.sort(Comparator.comparingDouble(BoxSpan::start));
+        BoxSpan first = spans.get(0);
+        boolean fromInside = first.start <= 0.0;
+        double mergedStart = first.start;
+        double mergedEnd = first.end;
+        Vec3 startNormal = first.startNormal;
+        Vec3 endNormal = first.endNormal;
+        for (int i = 1; i < spans.size(); i++) {
+            BoxSpan next = spans.get(i);
+            if (next.start <= mergedEnd + EPSILON) {
+                if (next.end > mergedEnd) {
+                    mergedEnd = next.end;
+                    endNormal = next.endNormal;
                 }
                 continue;
             }
-            double inverse = 1.0 / d[axis];
-            double near = (lo[axis] - o[axis]) * inverse;
-            double far = (hi[axis] - o[axis]) * inverse;
-            double nearSign = -1.0;
-            double farSign = 1.0;
-            if (near > far) {
-                double swap = near;
-                near = far;
-                far = swap;
-                nearSign = 1.0;
-                farSign = -1.0;
+            if (!fromInside) {
+                break;
             }
-            if (near > entry) {
-                entry = near;
-                entryAxis = axis;
-                entrySign = nearSign;
+            if (mergedEnd < 1.0 && endNormal != null) {
+                return Optional.of(new LocalHit(mergedEnd, endNormal));
             }
-            if (far < exit) {
-                exit = far;
-                exitAxis = axis;
-                exitSign = farSign;
-            }
-            if (entry > exit) {
-                return Optional.empty();
-            }
-        }
-        boolean fromInside = entryAxis < 0;
-        int axis = fromInside ? exitAxis : entryAxis;
-        if (axis < 0) {
-            // The segment ends before reaching any face.
             return Optional.empty();
         }
-        double distance = fromInside ? exit : entry;
-        Vec3 normal = this.axis(axis).scale(fromInside ? exitSign : entrySign);
-        return Optional.of(new Hit(from.add(delta.scale(distance)), normal));
+        if (fromInside) {
+            return mergedEnd < 1.0 && endNormal != null
+                    ? Optional.of(new LocalHit(mergedEnd, endNormal))
+                    : Optional.empty();
+        }
+        return startNormal != null && mergedStart <= 1.0
+                ? Optional.of(new LocalHit(mergedStart, startNormal))
+                : Optional.empty();
+    }
+
+    private static Vec3 unitAxis(int axis, double sign) {
+        return switch (axis) {
+            case 0 -> new Vec3(sign, 0.0, 0.0);
+            case 1 -> new Vec3(0.0, sign, 0.0);
+            default -> new Vec3(0.0, 0.0, sign);
+        };
+    }
+
+    private static Optional<LocalHit> clipQuads(
+            List<ItemGeometry.PickQuad> quads, Vec3 origin, Vec3 direction, boolean fromInside) {
+        LocalHit best = null;
+        for (ItemGeometry.PickQuad quad : quads) {
+            best = nearer(best, clipTriangle(origin, direction, quad.a(), quad.b(), quad.c(), fromInside));
+            best = nearer(best, clipTriangle(origin, direction, quad.a(), quad.c(), quad.d(), fromInside));
+        }
+        return Optional.ofNullable(best);
+    }
+
+    @Nullable
+    private static LocalHit nearer(@Nullable LocalHit best, @Nullable LocalHit candidate) {
+        if (candidate == null || (best != null && candidate.t() >= best.t())) {
+            return best;
+        }
+        return candidate;
+    }
+
+    @Nullable
+    private static LocalHit clipTriangle(
+            Vec3 origin, Vec3 direction, Vec3 a, Vec3 b, Vec3 c, boolean fromInside) {
+        Vec3 edge1 = b.subtract(a);
+        Vec3 edge2 = c.subtract(a);
+        Vec3 p = direction.cross(edge2);
+        double det = edge1.dot(p);
+        if (Math.abs(det) < 1.0E-12) {
+            return null;
+        }
+        double inverseDet = 1.0 / det;
+        Vec3 toOrigin = origin.subtract(a);
+        double u = toOrigin.dot(p) * inverseDet;
+        if (u < -EPSILON || u > 1.0 + EPSILON) {
+            return null;
+        }
+        Vec3 q = toOrigin.cross(edge1);
+        double v = direction.dot(q) * inverseDet;
+        if (v < -EPSILON || u + v > 1.0 + EPSILON) {
+            return null;
+        }
+        double t = edge2.dot(q) * inverseDet;
+        if (t < -EPSILON || t > 1.0 + EPSILON) {
+            return null;
+        }
+        Vec3 normal = edge1.cross(edge2);
+        if (normal.lengthSqr() < EPSILON * EPSILON) {
+            return null;
+        }
+        normal = normal.normalize();
+        boolean forward = normal.dot(direction) >= 0.0;
+        if (fromInside != forward) {
+            normal = normal.scale(-1.0);
+        }
+        normal = new Vec3(canonicalZero(normal.x), canonicalZero(normal.y), canonicalZero(normal.z));
+        return new LocalHit(Math.max(0.0, Math.min(1.0, t)), normal);
     }
 
     /**
@@ -309,10 +555,27 @@ public final class PlacementShape {
      * their 9 cross products, so a rotated placement is never rejected by its bounding box alone.
      */
     public boolean intersects(AABB box) {
+        return intersectsOriented(box, this.halfExtents, this.offset);
+    }
+
+    private boolean intersectsOriented(AABB box, Vec3 halfExtents, Vec3 offset) {
         Vec3 otherCenter = box.getCenter();
         Vec3 otherRadius = new Vec3(box.getXsize() / 2.0, box.getYsize() / 2.0, box.getZsize() / 2.0);
-        Vec3 delta = otherCenter.subtract(this.boxCenter());
-        Vec3 extent = this.extent();
+        Vec3 boxCenter = this.center
+                .add(this.axisX.scale(offset.x))
+                .add(this.axisY.scale(offset.y))
+                .add(this.axisZ.scale(offset.z));
+        Vec3 delta = otherCenter.subtract(boxCenter);
+        Vec3 extent = new Vec3(
+                halfExtents.x * Math.abs(this.axisX.x)
+                        + halfExtents.y * Math.abs(this.axisY.x)
+                        + halfExtents.z * Math.abs(this.axisZ.x),
+                halfExtents.x * Math.abs(this.axisX.y)
+                        + halfExtents.y * Math.abs(this.axisY.y)
+                        + halfExtents.z * Math.abs(this.axisZ.z),
+                halfExtents.x * Math.abs(this.axisX.z)
+                        + halfExtents.y * Math.abs(this.axisY.z)
+                        + halfExtents.z * Math.abs(this.axisZ.z));
         if (Math.abs(delta.x) > extent.x + otherRadius.x + EPSILON
                 || Math.abs(delta.y) > extent.y + otherRadius.y + EPSILON
                 || Math.abs(delta.z) > extent.z + otherRadius.z + EPSILON) {
@@ -320,7 +583,7 @@ public final class PlacementShape {
         }
         Vec3[] axes = {this.axisX, this.axisY, this.axisZ};
         for (Vec3 axis : axes) {
-            if (separated(axis, delta, otherRadius)) {
+            if (separated(axis, delta, otherRadius, halfExtents)) {
                 return false;
             }
         }
@@ -328,7 +591,7 @@ public final class PlacementShape {
         for (Vec3 axis : axes) {
             for (Vec3 worldAxis : worldAxes) {
                 Vec3 cross = axis.cross(worldAxis);
-                if (cross.lengthSqr() > EPSILON && separated(cross, delta, otherRadius)) {
+                if (cross.lengthSqr() > EPSILON && separated(cross, delta, otherRadius, halfExtents)) {
                     return false;
                 }
             }
@@ -398,14 +661,6 @@ public final class PlacementShape {
         };
     }
 
-    private Vec3 axis(int index) {
-        return switch (index) {
-            case 0 -> this.axisX;
-            case 1 -> this.axisY;
-            default -> this.axisZ;
-        };
-    }
-
     /** World center of the oriented box: the anchor plus the rotated, scaled local offset. */
     private Vec3 boxCenter() {
         return this.center
@@ -427,8 +682,8 @@ public final class PlacementShape {
                         + this.halfExtents.z * Math.abs(this.axisZ.z));
     }
 
-    private boolean separated(Vec3 axis, Vec3 delta, Vec3 otherRadius) {
-        double own = support(axis, new Vec3[] {this.axisX, this.axisY, this.axisZ}, this.halfExtents);
+    private boolean separated(Vec3 axis, Vec3 delta, Vec3 otherRadius, Vec3 halfExtents) {
+        double own = support(axis, new Vec3[] {this.axisX, this.axisY, this.axisZ}, halfExtents);
         double other = Math.abs(axis.x) * otherRadius.x
                 + Math.abs(axis.y) * otherRadius.y
                 + Math.abs(axis.z) * otherRadius.z;
@@ -535,6 +790,10 @@ public final class PlacementShape {
             return Shapes.empty();
         }
         return new VoxelizedShape(cells, coordinates(min[0], sizeX), coordinates(min[1], sizeY), coordinates(min[2], sizeZ));
+    }
+
+    private static double canonicalZero(double value) {
+        return value == 0.0 ? 0.0 : value;
     }
 
     private static double[] coordinates(int min, int size) {

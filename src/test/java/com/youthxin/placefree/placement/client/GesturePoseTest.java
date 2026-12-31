@@ -187,20 +187,167 @@ class GesturePoseTest {
     }
 
     @Test
-    void contentIdentityIgnoresPoseButNotThePlacement() {
-        ItemPlacement base = stoneItem(new PlacementPos(8, 8, 8), PlacementTransform.IDENTITY);
+    void sameContentIgnoresGeometryButKeepsPoseStackAndMarker() {
+        PlacementPos center = new PlacementPos(8, 8, 8);
+        ItemGeometry geometry = new ItemGeometry(new Vec3(0.5, 0.25, 0.125), 0.25F);
+        ItemPlacement base = new ItemPlacement(
+                center, new ItemStack(Items.STONE), PlacementTransform.IDENTITY, geometry, true);
+        assertTrue(GesturePose.sameContent(base, new ItemPlacement(
+                center, new ItemStack(Items.STONE), PlacementTransform.IDENTITY, null, true)),
+                "a pure geometry replacement keeps content identity");
+        assertTrue(GesturePose.sameContent(base, new ItemPlacement(
+                center, new ItemStack(Items.STONE), PlacementTransform.IDENTITY,
+                new ItemGeometry(new Vec3(0.4, 0.2, 0.1), 0.25F), true)));
+
+        assertFalse(GesturePose.sameContent(base, new ItemPlacement(
+                new PlacementPos(24, 16, 8), base.stack(), base.transform(), geometry, true)),
+                "a different center is a different pose record");
+        assertFalse(GesturePose.sameContent(base, new ItemPlacement(
+                center, base.stack(), new PlacementTransform(new PlacementRotation(45.0F, 15.0F, 0.0F), 1.5F),
+                geometry, true)), "a different transform is a different pose record");
+        assertFalse(GesturePose.sameContent(base, new ItemPlacement(
+                center, new ItemStack(Items.STONE, 2), base.transform(), geometry, true)));
+        assertFalse(GesturePose.sameContent(base, new ItemPlacement(
+                center, new ItemStack(Items.DIRT), base.transform(), geometry, true)));
+        assertFalse(GesturePose.sameContent(base, new ItemPlacement(
+                center, base.stack(), base.transform(), geometry, false)),
+                "rememberOutline remains part of the compared fields");
+        assertFalse(GesturePose.sameContent(
+                base, new BlockPlacement(center, Blocks.STONE.defaultBlockState())));
+
         ItemPlacement posed = stoneItem(new PlacementPos(24, 16, 8),
                 new PlacementTransform(new PlacementRotation(45.0F, 15.0F, 0.0F), 1.5F));
-        assertTrue(GesturePose.sameContent(base, posed));
-        assertFalse(GesturePose.sameContent(base, new ItemPlacement(
-                base.center(), new ItemStack(Items.STONE, 2), PlacementTransform.IDENTITY)));
-        assertFalse(GesturePose.sameContent(base, new ItemPlacement(
-                base.center(), new ItemStack(Items.DIRT), PlacementTransform.IDENTITY)));
-        ItemGeometry geometry = new ItemGeometry(new Vec3(0.5, 0.25, 0.125), 0.25F);
-        assertFalse(GesturePose.sameContent(base, new ItemPlacement(
-                base.center(), new ItemStack(Items.STONE), PlacementTransform.IDENTITY, geometry)));
-        assertFalse(GesturePose.sameContent(
-                base, new BlockPlacement(base.center(), Blocks.STONE.defaultBlockState())));
+        assertTrue(GesturePose.sameIdentity(base, posed),
+                "pose-agnostic item identity still recognises a moved echo of the same item");
+        assertFalse(GesturePose.sameIdentity(base, new ItemPlacement(
+                posed.center(), new ItemStack(Items.DIRT), posed.transform())));
+    }
+
+    @Test
+    void pureGeometryUpgradeKeepsRunningDragPredictionAndFreshOrigin() {
+        PlacementPos center = new PlacementPos(8, 8, 8);
+        ItemGeometry legacy = new ItemGeometry(new Vec3(0.3, 0.3, 0.1), 1.0F / 16.0F);
+        ItemGeometry current = new ItemGeometry(new Vec3(0.25, 0.25, 0.0625), 1.0F / 16.0F)
+                .withRevision(ItemGeometry.CURRENT_REVISION);
+        ItemPlacement focus = new ItemPlacement(
+                center, new ItemStack(Items.STONE, 2), PlacementTransform.IDENTITY, legacy, true);
+        GesturePose pose = new GesturePose();
+        assertTrue(pose.sync(focus, 0L, false));
+        pose.beginDrag(0);
+        PlacementPos dragged = new PlacementPos(20, 8, 4);
+        Quaternionf free = new Quaternionf().rotationY((float) Math.toRadians(37.0));
+        pose.center(dragged);
+        pose.rotation().set(free);
+        pose.scale(1.5F);
+        pose.markStep();
+
+        ItemPlacement upgraded = new ItemPlacement(
+                center, focus.stack(), focus.transform(), current, true);
+        assertTrue(pose.sync(upgraded, 1L, false), "a pure geometry upgrade is not a focus loss");
+
+        assertEquals(0, pose.dragButton(), "pure geometry upgrade must not end the held drag");
+        assertEquals(dragged, pose.center(), "predicted center survives geometry replacement");
+        assertEquals(1.5F, pose.scale(), EPSILON);
+        assertRotation(free, pose.rotation());
+        assertTrue(pose.dirty(), "unsent steps remain owed");
+        assertTrue(pose.ownsFocus(), "the gesture still owns the focus");
+        assertFalse(pose.awaitingEcho(), "no transform send was acknowledged by a geometry update");
+        assertEquals(current, ((ItemPlacement) pose.origin()).geometry(),
+                "the wire original adopts the upgraded geometry");
+    }
+
+    @Test
+    void pureGeometryUpgradeWhileAwaitingEchoDoesNotAcknowledgeTransform() {
+        PlacementPos center = new PlacementPos(8, 8, 8);
+        ItemGeometry legacy = new ItemGeometry(new Vec3(0.3, 0.3, 0.1), 1.0F / 16.0F);
+        ItemGeometry current = new ItemGeometry(new Vec3(0.25, 0.25, 0.0625), 1.0F / 16.0F)
+                .withRevision(ItemGeometry.CURRENT_REVISION);
+        ItemPlacement focus = new ItemPlacement(
+                center, new ItemStack(Items.STONE), PlacementTransform.IDENTITY, legacy, false);
+        GesturePose pose = new GesturePose();
+        assertTrue(pose.sync(focus, 0L, false));
+        pose.beginDrag(0);
+        PlacementPos predictedCenter = new PlacementPos(24, 8, 8);
+        pose.center(predictedCenter);
+        pose.scale(1.5F);
+        pose.markStep();
+        pose.sent();
+
+        ItemPlacement geometryOnly = new ItemPlacement(
+                center, focus.stack(), focus.transform(), current, false);
+        assertTrue(pose.sync(geometryOnly, 1L, false));
+
+        assertTrue(pose.awaitingEcho(), "a geometry-only record does not answer our transform send");
+        assertEquals(predictedCenter, pose.center());
+        assertEquals(1.5F, pose.scale(), EPSILON);
+        assertEquals(0, pose.dragButton());
+
+        ItemPlacement echo = new ItemPlacement(
+                new PlacementPos(24, 8, 0), focus.stack(),
+                new PlacementTransform(new PlacementRotation(0.0F, 0.0F, 0.0F), 1.5F), current, false);
+        assertTrue(pose.sync(echo, 2L, false));
+        assertFalse(pose.awaitingEcho(), "the later transform echo now answers the request");
+        assertEquals(0, pose.dragButton(), "the real echo still keeps the running drag");
+        assertEquals(current, ((ItemPlacement) pose.origin()).geometry());
+    }
+
+    @Test
+    void pureGeometryUpgradeAfterReleaseKeepsInFlightCommit() {
+        ItemGeometry legacy = new ItemGeometry(new Vec3(0.3, 0.3, 0.1), 1.0F / 16.0F);
+        ItemGeometry current = new ItemGeometry(new Vec3(0.25, 0.25, 0.0625), 1.0F / 16.0F)
+                .withRevision(ItemGeometry.CURRENT_REVISION);
+        ItemPlacement focus = new ItemPlacement(
+                new PlacementPos(8, 8, 8), new ItemStack(Items.STONE), PlacementTransform.IDENTITY, legacy, true);
+        GesturePose pose = new GesturePose();
+        assertTrue(pose.sync(focus, 0L, false));
+        pose.beginDrag(1);
+        pose.rotation().set(new Quaternionf().rotationY((float) Math.toRadians(45.0)));
+        pose.markStep();
+        pose.endDrag();
+        pose.sent();
+
+        ItemPlacement geometryOnly = new ItemPlacement(
+                focus.center(), focus.stack(), focus.transform(), current, true);
+        assertTrue(pose.sync(geometryOnly, 1L, false));
+        assertTrue(pose.ownsFocus(), "the unacknowledged release commit still owns the node");
+        assertTrue(pose.awaitingEcho());
+
+        ItemPlacement answered = new ItemPlacement(
+                focus.center(), focus.stack(),
+                new PlacementTransform(new PlacementRotation(0.0F, 45.0F, 0.0F), 1.0F), current, true);
+        assertTrue(pose.sync(answered, 2L, false));
+        assertFalse(pose.ownsFocus(), "the answered final pose settles back to framing");
+        assertRotation(answered.transform().toQuaternion(), pose.rotation());
+    }
+
+    @Test
+    void geometryChangeDoesNotMaskForeignPoseOrFocusSwitch() {
+        ItemGeometry legacy = new ItemGeometry(new Vec3(0.3, 0.3, 0.1), 1.0F / 16.0F);
+        ItemGeometry current = new ItemGeometry(new Vec3(0.25, 0.25, 0.0625), 1.0F / 16.0F)
+                .withRevision(ItemGeometry.CURRENT_REVISION);
+        ItemPlacement focus = new ItemPlacement(
+                new PlacementPos(8, 8, 8), new ItemStack(Items.STONE), PlacementTransform.IDENTITY, legacy, false);
+        GesturePose pose = new GesturePose();
+        assertTrue(pose.sync(focus, 0L, false));
+        pose.beginDrag(0);
+        pose.center(new PlacementPos(20, 8, 4));
+        pose.markStep();
+
+        ItemPlacement foreignPose = new ItemPlacement(
+                new PlacementPos(32, 16, 32), focus.stack(),
+                new PlacementTransform(new PlacementRotation(0.0F, 60.0F, 0.0F), 1.0F), current, false);
+        assertTrue(pose.sync(foreignPose, 1L, false));
+        assertEquals(-1, pose.dragButton(), "a foreign pose write with new geometry still aborts the drag");
+        assertEquals(foreignPose.center(), pose.center());
+
+        pose.beginDrag(0);
+        pose.center(new PlacementPos(48, 16, 48));
+        pose.markStep();
+        ItemPlacement geometryOnly = new ItemPlacement(
+                focus.center(), focus.stack(), focus.transform(), current, false);
+        assertTrue(pose.sync(geometryOnly, 2L, true), "focusSwitch flag rebases unconditionally");
+        assertEquals(focus.center(), pose.center(), "focusSwitch rebases pose even for same-pose geometry update");
+        assertEquals(-1, pose.dragButton());
     }
 
     @Test

@@ -438,6 +438,156 @@ class PlacementStorageSerializerTest {
     }
 
     @Test
+    void pickQuadGeometrySnapshotRoundtripsThroughNbt() {
+        List<ItemGeometry.PickQuad> quads = List.of(
+                new ItemGeometry.PickQuad(
+                        new Vec3(-0.1875, -0.125, 0.0625), new Vec3(0.1875, -0.125, 0.0625),
+                        new Vec3(0.1875, 0.15625, 0.0625), new Vec3(-0.1875, 0.15625, 0.0625)),
+                new ItemGeometry.PickQuad(
+                        new Vec3(-0.125, 0.0625, -0.09375), new Vec3(0.1875, 0.0625, -0.09375),
+                        new Vec3(0.1875, 0.125, 0.09375), new Vec3(-0.125, 0.125, 0.09375)));
+        ItemGeometry geometry = new ItemGeometry(new Vec3(0.25, 0.1875, 0.15625), 1.25F, quads);
+        ItemPlacement item = new ItemPlacement(
+                new PlacementPos(40, 64, -24), new ItemStack(Items.STONE, 3),
+                PlacementTransform.IDENTITY, geometry);
+        PlacementStorage storage = new PlacementStorage(chunk());
+        storage.add(item);
+        PlacementStorageSerializer serializer = new PlacementStorageSerializer();
+
+        ListTag tags = serializer.write(storage, registries);
+        PlacementStorage loaded = serializer.read(chunk(), tags, registries);
+
+        ItemPlacement loadedItem = (ItemPlacement) loaded.placements().getFirst();
+        assertEquals(geometry, loadedItem.geometry());
+        assertEquals(quads, loadedItem.geometry().pickQuads());
+        assertEquals(tags, serializer.write(loaded, registries));
+
+        CompoundTag direct = new CompoundTag();
+        PlacementStorageSerializer.writeGeometry(direct, geometry);
+        assertEquals(geometry, PlacementStorageSerializer.readGeometry(direct));
+    }
+
+    @Test
+    void legacyGeometryNbtWithoutPickQuadsLoadsEmptyGrid() {
+        CompoundTag legacy = new CompoundTag();
+        legacy.putInt("posVersion", 2);
+        legacy.putInt("x", 40);
+        legacy.putInt("y", 64);
+        legacy.putInt("z", -24);
+        legacy.put("item", new ItemStack(Items.STONE, 3).save(registries));
+        PlacementStorageSerializer.writeGeometry(
+                legacy, new ItemGeometry(new Vec3(0.25, 0.25, 0.0625), 1.0F));
+        ListTag tags = new ListTag();
+        tags.add(legacy);
+
+        PlacementStorage loaded = new PlacementStorageSerializer().read(chunk(), tags, registries);
+
+        ItemGeometry geometry = ((ItemPlacement) loaded.placements().getFirst()).geometry();
+        assertEquals(new Vec3(0.25, 0.25, 0.0625), geometry.halfExtents());
+        assertEquals(1.0F, geometry.unit());
+        assertTrue(geometry.pickQuads().isEmpty());
+    }
+
+    @Test
+    void alphaRevisionGeometryRoundtripsNbtAndWritesRevisionKey() {
+        ItemGeometry geometry = new ItemGeometry(
+                new Vec3(0.25, 0.1875, 0.15625), 1.25F,
+                List.of(new ItemGeometry.PickQuad(
+                        new Vec3(-0.1875, -0.125, 0.0625), new Vec3(0.1875, -0.125, 0.0625),
+                        new Vec3(0.1875, 0.15625, 0.0625), new Vec3(-0.1875, 0.15625, 0.0625))),
+                ItemGeometry.CURRENT_REVISION);
+        CompoundTag direct = new CompoundTag();
+        PlacementStorageSerializer.writeGeometry(direct, geometry);
+        CompoundTag geometryTag = direct.getCompound("geometry");
+        assertTrue(geometryTag.contains("revision", Tag.TAG_INT));
+        assertEquals(ItemGeometry.ALPHA_REVISION, geometryTag.getInt("revision"));
+        assertEquals(geometry, PlacementStorageSerializer.readGeometry(direct));
+
+        ItemPlacement item = new ItemPlacement(
+                new PlacementPos(40, 64, -24), new ItemStack(Items.STONE, 3),
+                PlacementTransform.IDENTITY, geometry);
+        PlacementStorage storage = new PlacementStorage(chunk());
+        storage.add(item);
+        PlacementStorageSerializer serializer = new PlacementStorageSerializer();
+
+        ListTag tags = serializer.write(storage, registries);
+        PlacementStorage loaded = serializer.read(chunk(), tags, registries);
+
+        assertEquals(List.of(item), loaded.placements());
+        assertEquals(tags, serializer.write(loaded, registries));
+    }
+
+    @Test
+    void boundaryGeometryRoundtripsNbtAndLargerValuesAreRejected() {
+        double limit = ItemGeometry.MAX_HALF_EXTENT;
+        ItemGeometry boundary = new ItemGeometry(
+                new Vec3(limit, limit, 0.5), 1.0F,
+                List.of(new ItemGeometry.PickQuad(
+                        new Vec3(-limit, -limit, 0.0), new Vec3(limit, -limit, 0.0),
+                        new Vec3(limit, limit, 0.0), new Vec3(-limit, limit, 0.0))),
+                ItemGeometry.ALPHA_REVISION);
+
+        CompoundTag direct = new CompoundTag();
+        PlacementStorageSerializer.writeGeometry(direct, boundary);
+        assertEquals(boundary, PlacementStorageSerializer.readGeometry(direct));
+
+        ItemPlacement item = new ItemPlacement(
+                new PlacementPos(40, 64, -24), new ItemStack(Items.STONE, 3),
+                PlacementTransform.IDENTITY, boundary);
+        PlacementStorage storage = new PlacementStorage(chunk());
+        storage.add(item);
+        PlacementStorageSerializer serializer = new PlacementStorageSerializer();
+        ListTag tags = serializer.write(storage, registries);
+        PlacementStorage loaded = serializer.read(chunk(), tags, registries);
+        assertEquals(List.of(item), loaded.placements());
+
+        float above = Math.nextUp((float) limit);
+        CompoundTag extentsTag = direct.copy();
+        extentsTag.getCompound("geometry").putFloat("x", above);
+        assertNull(PlacementStorageSerializer.readGeometry(extentsTag));
+
+        CompoundTag vertexTag = direct.copy();
+        vertexTag.getCompound("geometry").getList("pickQuads", Tag.TAG_COMPOUND)
+                .getCompound(0).putFloat("ax", above);
+        assertNull(PlacementStorageSerializer.readGeometry(vertexTag));
+    }
+
+    @Test
+    void legacyGeometryNbtWithoutRevisionReadsZeroAndRewritesWithoutRevisionKey() {
+        CompoundTag entry = new CompoundTag();
+        entry.putInt("posVersion", 2);
+        entry.putInt("x", 40);
+        entry.putInt("y", 64);
+        entry.putInt("z", -24);
+        entry.put("item", new ItemStack(Items.STONE, 3).save(registries));
+        CompoundTag geometryTag = new CompoundTag();
+        geometryTag.putFloat("x", 0.25F);
+        geometryTag.putFloat("y", 0.25F);
+        geometryTag.putFloat("z", 0.0625F);
+        geometryTag.putFloat("unit", 1.0F);
+        entry.put("geometry", geometryTag);
+        ListTag tags = new ListTag();
+        tags.add(entry);
+
+        PlacementStorageSerializer serializer = new PlacementStorageSerializer();
+        PlacementStorage loaded = serializer.read(chunk(), tags, registries);
+        ItemGeometry geometry = ((ItemPlacement) loaded.placements().getFirst()).geometry();
+        assertEquals(ItemGeometry.LEGACY_REVISION, geometry.revision());
+
+        CompoundTag rewrittenGeometry = serializer.write(loaded, registries)
+                .getCompound(0).getCompound("geometry");
+        assertEquals(geometryTag, rewrittenGeometry);
+        assertFalse(rewrittenGeometry.contains("revision"));
+
+        geometryTag.putInt("revision", ItemGeometry.ALPHA_REVISION);
+        ItemGeometry alpha = PlacementStorageSerializer.readGeometry(entry);
+        assertEquals(ItemGeometry.ALPHA_REVISION, alpha.revision());
+
+        geometryTag.putInt("revision", 2);
+        assertNull(PlacementStorageSerializer.readGeometry(entry));
+    }
+
+    @Test
     void missingModBlockRecordsAreDroppedOnRead() {
         CompoundTag missing = new CompoundTag();
         missing.putInt("x", 8);

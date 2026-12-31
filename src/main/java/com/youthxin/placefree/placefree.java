@@ -15,8 +15,9 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 public class placefree {
     public static final String MODID = "placefree";
     // NeoForge PayloadRegistrar rejects mismatched versions on handshake. Keep the payload
-    // protocol pinned to 1.1.0 so newer mod metadata versions still connect to 1.1.0 peers.
-    public static final String PAYLOAD_PROTOCOL_VERSION = "1.1.0";
+    // protocol pinned to 1.3.0 (versioned item geometry wire format) so newer mod metadata
+    // versions still connect to 1.3.0 peers.
+    public static final String PAYLOAD_PROTOCOL_VERSION = "1.3.0";
 
     public placefree(IEventBus modEventBus, ModContainer modContainer) {
         // Register the chunk attachment that stores free-placed blocks

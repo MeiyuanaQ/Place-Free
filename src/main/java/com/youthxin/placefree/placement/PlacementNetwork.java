@@ -41,6 +41,9 @@ public final class PlacementNetwork {
                 PlacementNetwork::onRetrieveRequest);
         registrar.playToClient(
                 PlacementBrokenPayload.TYPE, PlacementBrokenPayload.STREAM_CODEC, PlacementNetwork::onBroken);
+        registrar.playToServer(
+                PlacementGeometryUpgradePayload.TYPE, PlacementGeometryUpgradePayload.STREAM_CODEC,
+                PlacementNetwork::onGeometryUpgradeRequest);
     }
 
     private static void onPlaceRequest(PlacementRequestPayload payload, IPayloadContext context) {
@@ -101,8 +104,8 @@ public final class PlacementNetwork {
         context.enqueueWork(() -> {
             if (context.player() instanceof ServerPlayer player) {
                 switch (payload.action()) {
-                    case START -> PlacementService.startBreaking(player.serverLevel(), player);
-                    case STOP -> PlacementService.stopBreaking(player.serverLevel(), player);
+                    case START -> PlacementService.startBreaking(player.serverLevel(), player, payload.target());
+                    case STOP -> PlacementService.stopBreaking(player.serverLevel(), player, payload.target());
                     case ABORT -> PlacementService.abortBreaking(player);
                 }
             }
@@ -111,5 +114,13 @@ public final class PlacementNetwork {
 
     private static void onBroken(PlacementBrokenPayload payload, IPayloadContext context) {
         context.enqueueWork(() -> ClientPlacementHandler.receive(payload));
+    }
+
+    private static void onGeometryUpgradeRequest(PlacementGeometryUpgradePayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            if (context.player() instanceof ServerPlayer player) {
+                PlacementService.upgradeGeometry(player.serverLevel(), player, payload);
+            }
+        });
     }
 }

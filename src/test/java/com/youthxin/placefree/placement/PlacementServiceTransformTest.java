@@ -2,9 +2,11 @@ package com.youthxin.placefree.placement;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.youthxin.placefree.testsupport.NeoForgeTestBootstrap;
+import java.util.List;
 import java.util.Optional;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -150,6 +152,70 @@ class PlacementServiceTransformTest {
                 new PlacementRotation(0.0F, 0.0F, Float.NEGATIVE_INFINITY)}) {
             assertTrue(transform(storedItem(), STORED_CENTER, new PlacementTransform(bad, 1.0F)).isEmpty());
         }
+    }
+
+    @Test
+    void oldGeometryOriginalMatchesTransformLookupAndKeepsStoredGeometry() {
+        ItemGeometry oldGeometry = new ItemGeometry(new Vec3(0.4, 0.4, 0.2), 1.0F / 16.0F)
+                .withRevision(ItemGeometry.LEGACY_REVISION);
+        ItemGeometry storedGeometry = new ItemGeometry(new Vec3(0.25, 0.25, 0.0625), 1.0F / 16.0F)
+                .withRevision(ItemGeometry.CURRENT_REVISION);
+        ItemPlacement stored = new ItemPlacement(
+                STORED_CENTER, new ItemStack(Items.APPLE, 3), PlacementTransform.IDENTITY, storedGeometry, true);
+        ItemPlacement staleGeometryOriginal = new ItemPlacement(
+                STORED_CENTER, new ItemStack(Items.APPLE, 3), PlacementTransform.IDENTITY, oldGeometry, true);
+        ItemPlacement nullGeometryOriginal = new ItemPlacement(
+                STORED_CENTER, new ItemStack(Items.APPLE, 3), PlacementTransform.IDENTITY, null, true);
+        PlacementPos target = new PlacementPos(STORED_CENTER.x() + UNIT, STORED_CENTER.y(), STORED_CENTER.z());
+        PlacementTransform requested = new PlacementTransform(new PlacementRotation(0.0F, 30.0F, 0.0F), 1.25F);
+
+        for (ItemPlacement original : new ItemPlacement[] {staleGeometryOriginal, nullGeometryOriginal}) {
+            PlacementTransformPayload payload = new PlacementTransformPayload(original, target, requested);
+            Placement matched = PlacementService.findTransformMatch(java.util.List.of(stored), original);
+            assertEquals(stored, matched, "geometry snapshot drift must not reject a matching transform CAS");
+            Placement rebuilt = PlacementService.transformedRecord(matched, payload).orElseThrow();
+            ItemPlacement rebuiltItem = (ItemPlacement) rebuilt;
+            assertEquals(storedGeometry, rebuiltItem.geometry(),
+                    "transform write-back preserves the stored latest geometry, never the wire's old one");
+            assertEquals(target, rebuiltItem.center());
+            assertEquals(requested, rebuiltItem.transform());
+            assertTrue(rebuiltItem.rememberOutline());
+
+            ItemPlacement movedStored = new ItemPlacement(
+                    rebuiltItem.center(), stored.stack(), rebuiltItem.transform(), storedGeometry, true);
+            assertNull(PlacementService.findTransformMatch(java.util.List.of(movedStored), original),
+                    "replaying an already-consumed transform original still fails CAS");
+        }
+    }
+
+    @Test
+    void transformLookupStillRejectsForgedStableIdentityTransformOrMarker() {
+        ItemPlacement stored = new ItemPlacement(
+                STORED_CENTER, new ItemStack(Items.APPLE, 3),
+                new PlacementTransform(new PlacementRotation(10.0F, 20.0F, 30.0F), 1.0F),
+                GEOMETRY, true);
+        List<Placement> candidates = List.of(stored);
+
+        List<Placement> rejectedOriginals = List.of(
+                new ItemPlacement(stored.center(), new ItemStack(Items.DIAMOND, 3), stored.transform(), null, true),
+                new ItemPlacement(stored.center(), new ItemStack(Items.APPLE, 1), stored.transform(), null, true),
+                new ItemPlacement(new PlacementPos(STORED_CENTER.x() + 1, STORED_CENTER.y(), STORED_CENTER.z()),
+                        stored.stack(), stored.transform(), null, true),
+                new ItemPlacement(stored.center(), stored.stack(), PlacementTransform.IDENTITY, null, true),
+                new ItemPlacement(stored.center(), stored.stack(), stored.transform(), null, false),
+                new BlockPlacement(stored.center(), Blocks.STONE.defaultBlockState(), stored.transform(), true));
+
+        for (Placement forged : rejectedOriginals) {
+            assertNull(PlacementService.findTransformMatch(candidates, forged),
+                    "forged identity/transform original must fail transform CAS: " + forged);
+        }
+
+        BlockPlacement storedBlock = storedBlock();
+        assertEquals(storedBlock, PlacementService.findTransformMatch(List.of(storedBlock), storedBlock),
+                "block records still match their exact transform CAS identity");
+        assertNull(PlacementService.findTransformMatch(List.of(storedBlock), new BlockPlacement(
+                storedBlock.center(), Blocks.STONE.defaultBlockState(), PlacementTransform.IDENTITY, true)),
+                "block transform mismatch is rejected");
     }
 
     @Test

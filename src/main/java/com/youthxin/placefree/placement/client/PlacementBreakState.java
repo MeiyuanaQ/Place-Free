@@ -3,19 +3,16 @@ package com.youthxin.placefree.placement.client;
 import javax.annotation.Nullable;
 
 /**
- * Repeat gate for the custom immediate item-placement break path. Block placements are driven by
+ * Single-press latch for the custom immediate item-placement break path. Block placements are driven by
  * vanilla {@code MultiPlayerGameMode}; this state owns no hardness, progress or tool switching.
  */
 public final class PlacementBreakState {
-    /** One tick lets the S2C removal refresh the target before another instant break. */
-    private static final int REPEAT_DELAY = 1;
-
     public enum Action { NONE, START }
 
     public record Step(Action action, boolean swing) {
     }
 
-    private int repeatDelay;
+    private boolean pressConsumed;
     private boolean attackOwned;
 
     /** A physical press is a new ownership scope, even if release and press arrived within one tick. */
@@ -28,28 +25,37 @@ public final class PlacementBreakState {
         return this.attackOwned;
     }
 
-    /** Advance the held-input repeat gate; item placements always break immediately. */
+    /** Advance with interaction allowed; physical release resets the press latch. */
     public Step step(boolean attackHeld, @Nullable Object targetKey) {
-        if (!attackHeld) {
+        return step(attackHeld, true, targetKey);
+    }
+
+    /**
+     * Advance the press latch with physical hold and interaction eligibility separated. Suppressed
+     * windows neither start nor rearm an item break; only physical release resets the latch.
+     */
+    public Step step(boolean physicalAttackHeld, boolean interactionAllowed, @Nullable Object targetKey) {
+        if (!physicalAttackHeld) {
             reset();
             return new Step(Action.NONE, false);
         }
-        if (targetKey == null) {
-            this.repeatDelay = 0;
+        if (!interactionAllowed) {
             return new Step(Action.NONE, false);
         }
-        if (this.repeatDelay > 0) {
-            this.repeatDelay--;
-            return new Step(Action.NONE, true);
+        if (this.pressConsumed) {
+            return new Step(Action.NONE, targetKey != null);
         }
-        this.repeatDelay = REPEAT_DELAY;
+        if (targetKey == null) {
+            return new Step(Action.NONE, false);
+        }
+        this.pressConsumed = true;
         this.attackOwned = true;
         return new Step(Action.START, true);
     }
 
-    /** Drop repeat and ownership state on release or level/player switch. */
+    /** Drop the consumed-press latch and ownership on release or level/player switch. */
     public void reset() {
-        this.repeatDelay = 0;
+        this.pressConsumed = false;
         this.attackOwned = false;
     }
 }

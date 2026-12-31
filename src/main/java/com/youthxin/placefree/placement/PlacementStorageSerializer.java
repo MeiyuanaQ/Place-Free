@@ -169,9 +169,11 @@ public final class PlacementStorageSerializer implements IAttachmentSerializer<L
     }
 
     /**
-     * Optional measured item geometry: absent for legacy boxes and for item-form BlockItems
-     * placed before the snapshot existed, so old saves load unchanged. Invalid saved floats are
-     * sanitized back to "no snapshot" at the read boundary.
+     * Optional measured item geometry and its pick-quad grid: absent for legacy boxes and for
+     * item-form BlockItems placed before the snapshot existed, so old saves load unchanged. An
+     * absent quad list reads as an empty legacy grid, and an absent revision reads as
+     * {@link ItemGeometry#LEGACY_REVISION} (and writes no key). Invalid floats, malformed quads,
+     * unsupported revisions or too many quads are sanitized back to "no snapshot" at the read boundary.
      */
     static void writeGeometry(CompoundTag compound, @Nullable ItemGeometry geometry) {
         if (geometry == null) {
@@ -182,7 +184,28 @@ public final class PlacementStorageSerializer implements IAttachmentSerializer<L
         tag.putFloat("y", (float) geometry.halfExtents().y);
         tag.putFloat("z", (float) geometry.halfExtents().z);
         tag.putFloat("unit", geometry.unit());
+        if (geometry.revision() != ItemGeometry.LEGACY_REVISION) {
+            tag.putInt("revision", geometry.revision());
+        }
+        if (!geometry.pickQuads().isEmpty()) {
+            ListTag quads = new ListTag();
+            for (ItemGeometry.PickQuad quad : geometry.pickQuads()) {
+                CompoundTag quadTag = new CompoundTag();
+                putQuadVec(quadTag, "a", quad.a());
+                putQuadVec(quadTag, "b", quad.b());
+                putQuadVec(quadTag, "c", quad.c());
+                putQuadVec(quadTag, "d", quad.d());
+                quads.add(quadTag);
+            }
+            tag.put("pickQuads", quads);
+        }
         compound.put("geometry", tag);
+    }
+
+    private static void putQuadVec(CompoundTag quadTag, String prefix, Vec3 v) {
+        quadTag.putFloat(prefix + "x", (float) v.x);
+        quadTag.putFloat(prefix + "y", (float) v.y);
+        quadTag.putFloat(prefix + "z", (float) v.z);
     }
 
     @Nullable
@@ -191,9 +214,44 @@ public final class PlacementStorageSerializer implements IAttachmentSerializer<L
             return null;
         }
         CompoundTag tag = compound.getCompound("geometry");
+        List<ItemGeometry.PickQuad> quads = new ArrayList<>();
+        if (tag.contains("pickQuads")) {
+            if (!(tag.get("pickQuads") instanceof ListTag quadTags)) {
+                return null;
+            }
+            if (quadTags.size() > ItemGeometry.MAX_PICK_QUADS) {
+                return null;
+            }
+            for (int i = 0; i < quadTags.size(); i++) {
+                if (!(quadTags.get(i) instanceof CompoundTag quadTag)) {
+                    return null;
+                }
+                Vec3 a = readQuadVec(quadTag, "a");
+                Vec3 b = readQuadVec(quadTag, "b");
+                Vec3 c = readQuadVec(quadTag, "c");
+                Vec3 d = readQuadVec(quadTag, "d");
+                if (a == null || b == null || c == null || d == null) {
+                    return null;
+                }
+                quads.add(new ItemGeometry.PickQuad(a, b, c, d));
+            }
+        }
         return ItemGeometry.sanitize(new ItemGeometry(
                 new Vec3(tag.getFloat("x"), tag.getFloat("y"), tag.getFloat("z")),
-                tag.getFloat("unit")));
+                tag.getFloat("unit"), quads, tag.getInt("revision")));
+    }
+
+    @Nullable
+    private static Vec3 readQuadVec(CompoundTag quadTag, String prefix) {
+        if (!quadTag.contains(prefix + "x", Tag.TAG_FLOAT)
+                || !quadTag.contains(prefix + "y", Tag.TAG_FLOAT)
+                || !quadTag.contains(prefix + "z", Tag.TAG_FLOAT)) {
+            return null;
+        }
+        return new Vec3(
+                quadTag.getFloat(prefix + "x"),
+                quadTag.getFloat(prefix + "y"),
+                quadTag.getFloat(prefix + "z"));
     }
 
     static PlacementTransform readTransform(CompoundTag compound) {

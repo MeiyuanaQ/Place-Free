@@ -26,8 +26,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Payload protocol compatibility: bumping the mod metadata version must not change the wire
- * protocol version, which stays pinned to 1.1.0 so repaired clients still handshake with
- * unpatched 1.1.0 servers.
+ * protocol version, which stays pinned to 1.3.0 so clients still handshake with
+ * 1.3.0 servers.
  */
 class PlacementNetworkProtocolTest {
     @BeforeAll
@@ -80,7 +80,7 @@ class PlacementNetworkProtocolTest {
             }
         }
 
-        assertEquals(List.of("1.1.0"), event.versions);
+        assertEquals(List.of("1.3.0"), event.versions);
         assertEquals(Set.of(
                 PlacementRequestPayload.TYPE,
                 PlacementPlacedPayload.TYPE,
@@ -90,13 +90,14 @@ class PlacementNetworkProtocolTest {
                 PlacementRestoreRequestPayload.TYPE,
                 PlacementOutlineClearRequestPayload.TYPE,
                 PlacementRetrieveRequestPayload.TYPE,
-                PlacementBrokenPayload.TYPE), Set.copyOf(event.payloadTypes));
+                PlacementBrokenPayload.TYPE,
+                PlacementGeometryUpgradePayload.TYPE), Set.copyOf(event.payloadTypes));
     }
 
     @Test
-    void protocolConstantMatchesLegacyReleaseVersion() {
-        assertEquals("1.1.0", placefree.PAYLOAD_PROTOCOL_VERSION);
-        assertTrue(new DefaultArtifactVersion("1.1.0")
+    void protocolConstantMatchesPayloadReleaseVersion() {
+        assertEquals("1.3.0", placefree.PAYLOAD_PROTOCOL_VERSION);
+        assertTrue(new DefaultArtifactVersion("1.3.0")
                 .equals(new DefaultArtifactVersion(placefree.PAYLOAD_PROTOCOL_VERSION)));
     }
 

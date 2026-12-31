@@ -2,8 +2,11 @@ package com.youthxin.placefree.placement.client;
 
 import com.youthxin.placefree.placement.BlockPlacement;
 import com.youthxin.placefree.placement.BreakPlacementPayload;
+import com.youthxin.placefree.placement.ItemPlacement;
+import com.youthxin.placefree.placement.Placement;
 import com.youthxin.placefree.placement.PlacementOutlineTargeting;
 import com.youthxin.placefree.placement.PlacementTargeting;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -21,6 +24,7 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.network.PacketDistributor;
+import org.lwjgl.glfw.GLFW;
 
 /**
  * Client targeting and mixin adapter for placement breaking and native use. Block placements expose a synthetic
@@ -96,17 +100,28 @@ public final class PlacementClientAttack {
     }
 
     /**
-     * Mixin tail of {@code GameRenderer.pick}: block placements enter vanilla's BLOCK branch;
-     * items and aim-off during a survival session remain MISS so support blocks are protected and
-     * vanilla {@code stopDestroyBlock} runs.
+     * Uninterpolated overload for callers without a frame partial tick; delegates at {@code 1.0F}.
      */
     public static void updateTarget(Minecraft minecraft) {
+        updateTarget(minecraft, 1.0F);
+    }
+
+    /**
+     * Mixin tail of {@code GameRenderer.pick}: uses the interpolated eye and view vector at
+     * {@code partialTicks} with vanilla's segment length. Block placements enter vanilla's BLOCK
+     * branch; items and aim-off during a survival session remain MISS so support blocks are
+     * protected and vanilla {@code stopDestroyBlock} runs.
+     */
+    public static void updateTarget(Minecraft minecraft, float partialTicks) {
         currentOutlineTarget = null;
         if (!ensureTracked(minecraft)) {
             return;
         }
         HitResult original = minecraft.hitResult;
-        currentTarget = PlacementTargeting.pick(minecraft.level, minecraft.player, original).orElse(null);
+        Vec3 from = minecraft.player.getEyePosition(partialTicks);
+        Vec3 to = pickSegmentEnd(
+                from, minecraft.player.getViewVector(partialTicks), original, minecraft.player.blockInteractionRange());
+        currentTarget = PlacementTargeting.pick(minecraft.level, from, to, original).orElse(null);
         // Off-field Alt mode caches the outline under the same frame's ray, against the original
         // vanilla hit — the adaptation below must not feed its synthetic surface hit into the
         // outline occlusion. No cache without Alt held.
@@ -119,12 +134,36 @@ public final class PlacementClientAttack {
         adaptHitResult(minecraft, original);
     }
 
+    /**
+     * Vanilla {@code GameRenderer.pick}'s {@code eye + view * d0}: a non-MISS original hit shortens
+     * {@code d0} to {@code sqrt(hitLocation.distanceToSqr(eye))} (the hit distance, not squared
+     * distance squared); a MISS segment spans the block interaction range. Placements tie against
+     * the original surface inside {@link PlacementTargeting#pick}.
+     */
+    static Vec3 pickSegmentEnd(Vec3 from, Vec3 view, @Nullable HitResult original, double blockInteractionRange) {
+        double distance = original == null || original.getType() == HitResult.Type.MISS
+                ? blockInteractionRange
+                : Math.sqrt(original.getLocation().distanceToSqr(from));
+        return new Vec3(from.x + view.x * distance, from.y + view.y * distance, from.z + view.z * distance);
+    }
+
     /** The vanilla hit adaptation: block placements enter the BLOCK branch, items stay MISS. */
     private static void adaptHitResult(Minecraft minecraft, HitResult original) {
         PlacementSelection.SelectionView selection = PlacementSelection.view();
         if (selection.ownsPress()) {
             // A running gizmo drag or captured chord owns the whole physical press: no vanilla
             // break or retrieve may fire, even after Alt release or a visibility toggle.
+            Vec3 location = original != null ? original.getLocation() : minecraft.player.getEyePosition();
+            Direction direction = original instanceof BlockHitResult blockHit
+                    ? blockHit.getDirection() : minecraft.player.getDirection();
+            BlockPos pos = original instanceof BlockHitResult blockHit
+                    ? blockHit.getBlockPos() : minecraft.player.blockPosition();
+            minecraft.hitResult = BlockHitResult.miss(location, direction, pos);
+            return;
+        }
+        if (BREAK_STATE.ownsAttackPress()) {
+            // Item retrieval consumed this press: keep the hit MISS until physical release so a
+            // vanished item cannot expose a block placement or ordinary block to held mining.
             Vec3 location = original != null ? original.getLocation() : minecraft.player.getEyePosition();
             Direction direction = original instanceof BlockHitResult blockHit
                     ? blockHit.getDirection() : minecraft.player.getDirection();
@@ -213,12 +252,14 @@ public final class PlacementClientAttack {
             return true;
         }
         if (target.placement() instanceof BlockPlacement) {
-            minecraft.gameMode.startDestroyBlock(target.blockPos(), target.surfaceHit().getDirection());
+            if (!BREAK_STATE.ownsAttackPress()) {
+                minecraft.gameMode.startDestroyBlock(target.blockPos(), target.surfaceHit().getDirection());
+            }
             return true;
         }
         PlacementBreakState.Step step = BREAK_STATE.step(
                 true, target.placement());
-        applyAction(step);
+        applyAction(step, target.placement());
         return true;
     }
 
@@ -237,34 +278,31 @@ public final class PlacementClientAttack {
         if (!ensureTracked(minecraft)) {
             return;
         }
-        if (activeTarget != null || currentBlockTarget() != null) {
-            BREAK_STATE.reset();
-            return;
-        }
-        // An open screen owns the keyboard: item repeat must stop rather than freeze held state.
-        // The entry chord (Alt+left) is the selection toggle, cancelled at the input event; while
-        // Alt is down the still-held attack button belongs to that chord, so the repeat gate must
-        // not reinterpret it as an item break (acceptance D6/D7: the cancelled click's held edge
-        // otherwise fires BreakPlacementPayload START on the next tick and picks the item up).
-        // A running gizmo drag owns the held button the same way.
+        // Ownership lasts until physical release: a block placement or active block session behind
+        // a removed item must not reset the gate mid-press, nor feed a block key into item retrieval.
+        // Screens release KeyMapping state and Alt/drag/selection suppress interaction, so keep those
+        // eligibility gates separate from physical left-button hold (GLFW survives setScreen releaseAll).
         PlacementSelection.SelectionView selection = PlacementSelection.view();
-        boolean held = minecraft.screen == null && minecraft.options.keyAttack.isDown()
+        boolean physicalAttackHeld = minecraft.options.keyAttack.isDown()
+                || GLFW.glfwGetMouseButton(
+                        minecraft.getWindow().getWindow(), GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS;
+        boolean interactionAllowed = minecraft.screen == null
                 && !PlacementKeyMappings.FREE_PLACEMENT.isDown()
                 && !selection.ownsPress()
                 && !selection.protects(currentTarget != null ? currentTarget.placement() : null);
-        PlacementBreakState.Step step = BREAK_STATE.step(
-                held,
-                currentTarget != null ? currentTarget.placement() : null);
-        applyAction(step);
+        Placement itemTarget = currentTarget != null && currentTarget.placement() instanceof ItemPlacement
+                && activeTarget == null ? currentTarget.placement() : null;
+        PlacementBreakState.Step step = BREAK_STATE.step(physicalAttackHeld, interactionAllowed, itemTarget);
+        applyAction(step, itemTarget);
         if (step.swing()) {
             minecraft.player.swing(InteractionHand.MAIN_HAND);
         }
     }
 
-    private static void applyAction(PlacementBreakState.Step step) {
+    private static void applyAction(PlacementBreakState.Step step, @Nullable Placement target) {
         if (step.action() == PlacementBreakState.Action.START) {
             PacketDistributor.sendToServer(
-                    new BreakPlacementPayload(BreakPlacementPayload.Action.START));
+                    new BreakPlacementPayload(BreakPlacementPayload.Action.START, target));
         }
     }
 
@@ -340,25 +378,68 @@ public final class PlacementClientAttack {
     }
 
     /**
-     * Translate a vanilla destroy packet when its cell belongs to this adaptation. Other packet
-     * types and non-destroy actions return false so the mixin invokes the original sender.
+     * Translate a vanilla destroy packet when its cell belongs to this adaptation, naming the full
+     * block placement on START/STOP (STOP prefers the active session over a newly aimed block) and
+     * no target on ABORT. A placement-context START/STOP whose target is missing is swallowed
+     * (consumes the vanilla send without emitting a payload) rather than throwing on a null target
+     * or letting the vanilla packet reach the real block behind. Other packet types and non-destroy
+     * actions return false so the mixin invokes the original sender.
      */
     public static boolean sendBreakPacket(Packet<?> packet) {
-        if (!(packet instanceof ServerboundPlayerActionPacket actionPacket)
-                || !isPlacementContext(actionPacket.getPos())) {
+        if (!(packet instanceof ServerboundPlayerActionPacket actionPacket)) {
             return false;
         }
+        BlockPos pos = actionPacket.getPos();
+        boolean placementContext = isPlacementContext(pos);
         BreakPlacementPayload.Action action = switch (actionPacket.getAction()) {
             case START_DESTROY_BLOCK -> BreakPlacementPayload.Action.START;
             case STOP_DESTROY_BLOCK -> BreakPlacementPayload.Action.STOP;
             case ABORT_DESTROY_BLOCK -> BreakPlacementPayload.Action.ABORT;
             default -> null;
         };
-        if (action == null) {
+        Placement target = action == null || action == BreakPlacementPayload.Action.ABORT
+                ? null : blockTargetFor(pos, action);
+        return routeBreakPacket(action, placementContext, target,
+                payload -> PacketDistributor.sendToServer(payload));
+    }
+
+    /**
+     * Pure send routing behind {@link #sendBreakPacket(Packet)}. Returning true consumes the vanilla
+     * packet at the mixin's {@code connection.send} redirect; the missing-target START/STOP branch
+     * returns true with zero sender calls.
+     */
+    static boolean routeBreakPacket(
+            @Nullable BreakPlacementPayload.Action action,
+            boolean placementContext,
+            @Nullable Placement target,
+            Consumer<BreakPlacementPayload> sender) {
+        if (action == null || !placementContext) {
             return false;
         }
-        PacketDistributor.sendToServer(new BreakPlacementPayload(action));
+        if (action == BreakPlacementPayload.Action.ABORT) {
+            sender.accept(new BreakPlacementPayload(BreakPlacementPayload.Action.ABORT));
+            return true;
+        }
+        if (target == null) {
+            return true;
+        }
+        sender.accept(new BreakPlacementPayload(action, target));
         return true;
+    }
+
+    @Nullable
+    private static Placement blockTargetFor(BlockPos pos, BreakPlacementPayload.Action action) {
+        return blockTargetFor(activeBlockTarget(pos), currentBlockTarget(pos), action);
+    }
+
+    @Nullable
+    static Placement blockTargetFor(
+            @Nullable BlockPlacement active, @Nullable PlacementTargeting.Target current,
+            BreakPlacementPayload.Action action) {
+        if (action == BreakPlacementPayload.Action.STOP && active != null) {
+            return active;
+        }
+        return current != null ? current.placement() : active;
     }
 
     /**

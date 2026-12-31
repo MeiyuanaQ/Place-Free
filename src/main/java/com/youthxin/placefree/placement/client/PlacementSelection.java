@@ -531,10 +531,12 @@ public final class PlacementSelection {
             POSE.sync(record, revision, true);
             startTransition(visualBeforeSync, pose(record), now);
         } else if (recordChanged && dragHandle == null) {
-            boolean ownEcho = wasAwaitingEcho && previousOrigin != null
+            boolean geometryOnly = previousOrigin instanceof ItemPlacement
                     && GesturePose.sameContent(previousOrigin, record);
-            if (ownEcho) {
-                // Identical targets are a no-op, so an early echo never restarts the animation.
+            boolean ownEcho = wasAwaitingEcho && previousOrigin != null
+                    && GesturePose.sameIdentity(previousOrigin, record);
+            if (geometryOnly || ownEcho) {
+                // Identical targets and geometry-only swaps never restart the animation.
                 TRANSITION.retarget(pose(POSE), now);
             } else {
                 // Foreign writes are authoritative immediately, not another local transition.
@@ -900,8 +902,9 @@ public final class PlacementSelection {
 
     /**
      * The selection's current stored record: the fast path finds it unchanged in its own chunk
-     * layer; a write-back (own echo or foreign) moved it, so the same-content record at the
-     * pose's center wins, falling back to the nearest around the old center. Nothing found
+     * layer; a write-back (own echo or foreign) or a geometry upgrade replaced it, so the
+     * same-identity record at the pose's center wins, falling back to the nearest around the
+     * old center. Nothing found
      * means the record was broken/retrieved or left the loaded mirror — the caller aborts.
      */
     private static @Nullable Placement resolveMirror(ClientLevel level, Placement current) {
@@ -925,7 +928,7 @@ public final class PlacementSelection {
         Placement[] found = new Placement[1];
         double[] best = {Double.MAX_VALUE};
         PlacementQuery.forEach(level, new AABB(current.center().blockPos()).inflate(RESOLVE_RADIUS), placement -> {
-            if (!GesturePose.sameContent(current, placement)) {
+            if (!GesturePose.sameIdentity(current, placement)) {
                 return;
             }
             // The pose's own center wins: own echoes and same-pose foreign writes resolve to

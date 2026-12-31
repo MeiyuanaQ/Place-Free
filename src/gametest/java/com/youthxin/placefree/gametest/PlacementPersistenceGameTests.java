@@ -1,21 +1,25 @@
 package com.youthxin.placefree.gametest;
 
+import com.mojang.authlib.GameProfile;
 import com.youthxin.placefree.placefree;
 import com.youthxin.placefree.placement.BlockPlacement;
 import com.youthxin.placefree.placement.Placement;
 import com.youthxin.placefree.placement.ItemGeometry;
 import com.youthxin.placefree.placement.ItemPlacement;
 import com.youthxin.placefree.placement.PlacementForm;
+import com.youthxin.placefree.placement.PlacementGeometryUpgradePayload;
 import com.youthxin.placefree.placement.PlacementOutline;
 import com.youthxin.placefree.placement.PlacementService;
 import com.youthxin.placefree.placement.PlacementPos;
 import com.youthxin.placefree.placement.PlacementRotation;
 import com.youthxin.placefree.placement.PlacementStorage;
 import com.youthxin.placefree.placement.PlacementTransform;
+import io.netty.channel.embedded.EmbeddedChannel;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
@@ -23,7 +27,13 @@ import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.network.Connection;
+import net.minecraft.network.ConnectionProtocol;
+import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
@@ -44,6 +54,8 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.attachment.AttachmentHolder;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+import net.neoforged.neoforge.network.payload.SyncAttachmentsPayload;
+import net.neoforged.neoforge.network.registration.ChannelAttributes;
 
 /**
  * Issue 05 placement persistence: drives the real chunk NBT codec (ChunkSerializer) through
@@ -666,6 +678,124 @@ public final class PlacementPersistenceGameTests {
         helper.succeed();
     }
 
+    @GameTest(template = STRUCTURE, timeoutTicks = 200)
+    public static void geometry_upgrade_persists_without_repeating(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos supportAbs = helper.absolutePos(SUPPORT);
+        // A center offset no other test in the shared chunk uses; all assertions filter to it.
+        PlacementPos center = new PlacementPos(
+                supportAbs.getX() * UNITS_PER_BLOCK + 48,
+                supportAbs.getY() * UNITS_PER_BLOCK + 160,
+                supportAbs.getZ() * UNITS_PER_BLOCK + 48);
+        LevelChunk chunk = loadedChunk(helper, center);
+        ServerPlayer player = loginUpgradePlayer(helper, supportAbs);
+
+        ItemGeometry legacyGeometry = new ItemGeometry(new Vec3(0.125, 0.25, 0.0625), 1.0F);
+        PlacementTransform transform =
+                new PlacementTransform(new PlacementRotation(15.0F, 30.0F, 45.0F), 2.0F);
+        ItemPlacement original = new ItemPlacement(
+                center, new ItemStack(Items.APPLE, 5), transform, legacyGeometry, true);
+        PlacementStorage.of(chunk).add(original);
+
+        // Fixed binary-exact test geometry: never calls the client ItemModelEngine, and NBT
+        // float storage round-trips the snapshot without double rounding drift.
+        ItemGeometry.PickQuad quad = new ItemGeometry.PickQuad(
+                new Vec3(-0.25, -0.125, 0.0), new Vec3(0.25, -0.125, 0.0),
+                new Vec3(0.25, 0.125, 0.0), new Vec3(-0.25, 0.125, 0.0));
+        ItemGeometry upgradedGeometry = new ItemGeometry(
+                new Vec3(0.25, 0.125, 0.0625), 1.0F, List.of(quad), ItemGeometry.CURRENT_REVISION);
+        ItemPlacement expected = new ItemPlacement(
+                original.center(), original.stack(), original.transform(),
+                upgradedGeometry, original.rememberOutline());
+        PlacementGeometryUpgradePayload payload =
+                new PlacementGeometryUpgradePayload(original, upgradedGeometry);
+
+        CompoundTag legacyTag = ChunkSerializer.write(level, chunk);
+        List<CompoundTag> legacyEntries = entriesFor(placementsList(helper, legacyTag), center);
+        helper.assertTrue(
+                legacyEntries.size() == 1
+                        && legacyEntries.get(0).contains("geometry", Tag.TAG_COMPOUND)
+                        && legacyEntries.get(0).getCompound("geometry").getInt("revision")
+                                == ItemGeometry.LEGACY_REVISION
+                        && !legacyEntries.get(0).getCompound("geometry").contains("revision"),
+                "legacy apple NBT must start at revision 0 without a revision key, got " + legacyEntries);
+
+        Optional<Placement> upgraded = PlacementService.upgradeGeometry(level, player, payload);
+        helper.assertTrue(
+                upgraded.isPresent() && upgraded.get().equals(expected),
+                "in-reach legacy geometry upgrade was rejected or rebuilt wrong: " + upgraded);
+        ItemPlacement storedUpgraded = itemAt(chunk, center).orElseThrow();
+        assertItemRestored(helper, chunk, expected, "the live upgraded chunk");
+        assertItemFields(helper, storedUpgraded, original, upgradedGeometry, "live upgrade");
+
+        ChunkPos chunkPos = chunk.getPos();
+        CompoundTag tag = ChunkSerializer.write(level, chunk);
+        List<CompoundTag> entries = entriesFor(placementsList(helper, tag), center);
+        helper.assertTrue(
+                entries.size() == 1 && itemRecordsAt(chunk, center).equals(List.of(expected)),
+                "expected exactly one upgraded item record at the test center, got entries="
+                        + entries.size() + " items=" + itemRecordsAt(chunk, center));
+        CompoundTag geometryTag = entries.get(0).getCompound("geometry");
+        helper.assertTrue(
+                entries.get(0).contains("geometry", Tag.TAG_COMPOUND)
+                        && geometryTag.getFloat("x") == 0.25F
+                        && geometryTag.getFloat("y") == 0.125F
+                        && geometryTag.getFloat("z") == 0.0625F
+                        && geometryTag.getFloat("unit") == 1.0F
+                        && geometryTag.contains("revision", Tag.TAG_INT)
+                        && geometryTag.getInt("revision") == ItemGeometry.CURRENT_REVISION
+                        && geometryTag.getList("pickQuads", Tag.TAG_COMPOUND).size() == 1,
+                "upgraded NBT must persist current geometry and revision 1, got " + entries.get(0));
+
+        ProtoChunk restored = readChunk(level, chunkPos, tag);
+        assertItemRestored(helper, restored, expected, "the upgraded first read");
+        assertItemFields(
+                helper, itemAt(restored, center).orElseThrow(), original, upgradedGeometry,
+                "the upgraded first read");
+        helper.assertTrue(
+                itemRecordsAt(restored, center).equals(List.of(expected)),
+                "the first read must restore exactly one upgraded item at this center");
+        LevelChunk promoted = new LevelChunk(level, restored, null);
+        assertItemRestored(helper, promoted, expected, "the upgraded promotion");
+
+        // After the reload reads above, replaying the legacy original (or naming the current
+        // record as its own original) must fail and leave the exact stored instance untouched.
+        helper.assertTrue(
+                PlacementService.upgradeGeometry(level, player, payload).isEmpty(),
+                "replaying the same legacy original after upgrade must be rejected");
+        helper.assertTrue(
+                PlacementService.upgradeGeometry(
+                                level, player,
+                                new PlacementGeometryUpgradePayload(storedUpgraded, upgradedGeometry))
+                        .isEmpty(),
+                "a current-revision original must not re-upgrade current geometry");
+        helper.assertTrue(
+                itemAt(chunk, center).orElseThrow() == storedUpgraded
+                        && itemRecordsAt(chunk, center).equals(List.of(expected)),
+                "rejected upgrades must not replace or rewrite the stored record");
+
+        CompoundTag secondTag = ChunkSerializer.write(level, chunk);
+        helper.assertTrue(
+                entriesFor(placementsList(helper, secondTag), center).equals(entries),
+                "rejected repeat upgrade must leave the serialized NBT entries unchanged");
+        ProtoChunk secondRead = readChunk(level, chunkPos, secondTag);
+        assertItemRestored(helper, secondRead, expected, "the post-replay second read");
+        assertItemFields(
+                helper, itemAt(secondRead, center).orElseThrow(), original, upgradedGeometry,
+                "the post-replay second read");
+        helper.assertTrue(
+                itemRecordsAt(secondRead, center).equals(List.of(expected)),
+                "the second read must still restore exactly one upgraded item at this center");
+        assertItemRestored(
+                helper, readChunk(level, chunkPos, tag), expected, "the repeated read of the first tag");
+
+        for (ItemPlacement item : itemRecordsAt(chunk, center)) {
+            PlacementStorage.of(chunk).remove(item);
+        }
+        level.getServer().getPlayerList().remove(player);
+        helper.succeed();
+    }
+
     private static BlockHitResult topFaceHit(BlockPos supportAbs, double xFraction, double zFraction) {
         return new BlockHitResult(
                 new Vec3(
@@ -747,6 +877,65 @@ public final class PlacementPersistenceGameTests {
                         .map(ItemPlacement.class::cast)
                         .filter(item -> item.center().equals(center))
                         .findFirst());
+    }
+
+    private static List<ItemPlacement> itemRecordsAt(ChunkAccess chunk, PlacementPos... centers) {
+        Set<PlacementPos> wanted = Set.of(centers);
+        List<ItemPlacement> filtered = new ArrayList<>();
+        for (Placement placement : PlacementStorage.existing(chunk)
+                .map(PlacementStorage::placements)
+                .orElse(List.of())) {
+            if (placement instanceof ItemPlacement item && wanted.contains(item.center())) {
+                filtered.add(item);
+            }
+        }
+        return filtered;
+    }
+
+    private static void assertItemFields(
+            GameTestHelper helper,
+            ItemPlacement actual,
+            ItemPlacement original,
+            ItemGeometry expectedGeometry,
+            String label) {
+        helper.assertTrue(
+                actual.center().equals(original.center())
+                        && ItemStack.isSameItemSameComponents(actual.stack(), original.stack())
+                        && actual.count() == original.count()
+                        && actual.transform().equals(original.transform())
+                        && actual.rememberOutline() == original.rememberOutline()
+                        && expectedGeometry.equals(actual.geometry())
+                        && actual.geometry() != null
+                        && actual.geometry().revision() == ItemGeometry.CURRENT_REVISION,
+                label + " must change only geometry and keep center/stack/transform/count/"
+                        + "rememberOutline, got " + actual);
+    }
+
+    private static ServerPlayer loginUpgradePlayer(GameTestHelper helper, BlockPos supportAbs) {
+        ServerLevel level = helper.getLevel();
+        Connection connection = new Connection(PacketFlow.SERVERBOUND);
+        GameProfile profile = new GameProfile(UUID.randomUUID(), "geometry-upgrade-test");
+        ServerPlayer player =
+                new ServerPlayer(level.getServer(), level, profile, ClientInformation.createDefault());
+        // Declare play channels before placeNewPlayer so custom payloads sent during login and
+        // upgrade pass the network check even when no packet content is recorded here.
+        new EmbeddedChannel(connection);
+        ChannelAttributes.getOrCreateCommonChannels(connection, ConnectionProtocol.PLAY)
+                .addAll(List.of(SyncAttachmentsPayload.TYPE.id()));
+        level.getServer()
+                .getPlayerList()
+                .placeNewPlayer(connection, player, CommonListenerCookie.createInitial(profile, false));
+        player.setGameMode(GameType.CREATIVE);
+        // Feet on the support stone's top face keep the eye well within reach of center.
+        player.moveTo(
+                supportAbs.getX() + 0.5,
+                supportAbs.getY() + 1.0,
+                supportAbs.getZ() + 0.5,
+                180.0F,
+                90.0F);
+        player.setYHeadRot(player.getYRot());
+        player.setNoGravity(true);
+        return player;
     }
 
     private static void assertItemRestored(

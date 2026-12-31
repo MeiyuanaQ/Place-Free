@@ -11,12 +11,11 @@ import net.minecraft.world.phys.Vec3;
 
 /**
  * One free-placed item stack: the stack carries the item, its components and the actual placement
- * count (spec Q3/Q13). The local box follows the rendered form (issue 45, spec Q24): an item with
- * a measured {@link ItemGeometry} snapshot uses that model geometry for outline, picking,
- * collision and face-against placement; otherwise a non-BlockItem keeps the generated item
- * model's 1/16 extrusion and a BlockItem toggled to item form derives its box from the block's
- * default state like a block placement. Outline, picking, collision and face-against placement
- * all consume {@link #localBox()} — one geometry source, never a second.
+ * count (spec Q3/Q13). A measured {@link ItemGeometry} snapshot supplies both the coarse local
+ * box and the precise pick quads. Outline and picking consume those quads when present, while
+ * collision, face-against placement and empty-grid fallback consume {@link #localBox()}. Without
+ * a snapshot, a non-BlockItem keeps the generated item model's 1/16 extrusion and a BlockItem
+ * toggled to item form derives its box from the block's default state like a block placement.
  */
 public record ItemPlacement(
         PlacementPos center,

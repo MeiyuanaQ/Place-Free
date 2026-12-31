@@ -54,6 +54,28 @@ class ItemOutlineGeometryTest {
     }
 
     @Test
+    void fullSquareZFacesWithSideStripsKeepFeatureEdgesWithoutDuplicates() {
+        List<BakedQuad> sides = slabSideQuads();
+        List<BakedQuad> all = new ArrayList<>(sides);
+        all.add(quad(Direction.NORTH, new float[][] {
+            {0.5F, 0.25F, 0.5F}, {1.5F, 0.25F, 0.5F}, {1.5F, 1.25F, 0.5F}, {0.5F, 1.25F, 0.5F}}));
+        all.add(quad(Direction.SOUTH, new float[][] {
+            {0.5F, 1.25F, 0.5625F}, {1.5F, 1.25F, 0.5625F}, {1.5F, 0.25F, 0.5625F}, {0.5F, 0.25F, 0.5625F}}));
+
+        ItemOutlineGeometry spriteOutline = ItemOutlineGeometry.fromQuads(all, true);
+        assertEquals(12, spriteOutline.segmentCount());
+        assertEquals(12, undirectedKeys(spriteOutline.segments()).size());
+        assertEquals(undirectedKeys(ItemOutlineGeometry.fromQuads(sides, true).segments()),
+                undirectedKeys(spriteOutline.segments()));
+
+        ItemOutlineGeometry featureOutline = ItemOutlineGeometry.fromQuads(all, false);
+        assertEquals(12, featureOutline.segmentCount());
+        assertEquals(12, undirectedKeys(featureOutline.segments()).size());
+        assertTrue(hasUndirectedEdge(featureOutline.segments(),
+                new float[] {0.0F, -0.25F, 0.0F}, new float[] {1.0F, -0.25F, 0.0F}));
+    }
+
+    @Test
     void duplicateAndReversedSideEdgesAreDeduplicated() {
         float[][] corners = {{0.5F, 0.25F, 0.5F}, {0.5F, 1.25F, 0.5F}, {0.5F, 1.25F, 0.5625F}, {0.5F, 0.25F, 0.5625F}};
         BakedQuad forward = quad(Direction.WEST, corners);

@@ -21,6 +21,7 @@ import com.youthxin.placefree.placement.PlacementStorage;
 import com.youthxin.placefree.placement.PlacementTargeting;
 import com.youthxin.placefree.placement.PlacementTransform;
 import com.youthxin.placefree.placement.PlacementRetrieveRequestPayload;
+import com.youthxin.placefree.placement.PlacementGeometryUpgradePayload;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import java.util.ArrayList;
@@ -747,6 +748,105 @@ public final class PlacementSyncGameTests {
     }
 
     @GameTest(template = STRUCTURE, timeoutTicks = 200)
+    public static void geometry_upgrade_replaces_legacy_once(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos supportAbs = helper.absolutePos(SUPPORT);
+        PlacementPos center = aboveCenter(supportAbs);
+        LevelChunk chunk = loadedChunk(helper, center);
+        PlacementStorage storage = PlacementStorage.of(chunk);
+
+        ItemGeometry legacyGeometry = new ItemGeometry(new Vec3(0.3, 0.3, 0.1), 1.0F / 16.0F);
+        ItemGeometry currentA = new ItemGeometry(new Vec3(0.25, 0.25, 0.0625), 1.0F / 16.0F)
+                .withRevision(ItemGeometry.CURRENT_REVISION);
+        ItemGeometry currentB = new ItemGeometry(new Vec3(0.2, 0.3, 0.05), 1.0F / 16.0F)
+                .withRevision(ItemGeometry.CURRENT_REVISION);
+        PlacementTransform transform =
+                new PlacementTransform(new PlacementRotation(15.0F, 30.0F, 45.0F), 1.25F);
+        ItemStack stack = new ItemStack(Items.APPLE, 3);
+        stack.set(DataComponents.CUSTOM_NAME, Component.literal("legacy-upgrade-apple"));
+        ItemPlacement legacy = new ItemPlacement(center, stack, transform, legacyGeometry, true);
+        storage.add(legacy);
+
+        CapturingConnection aConn = new CapturingConnection();
+        CapturingConnection bConn = new CapturingConnection();
+        ServerPlayer a = login(helper, aConn, profile(), supportAbs, EYE_OFFSET);
+        ServerPlayer b = loginBystander(helper, bConn, supportAbs);
+
+        helper.startSequence()
+                .thenIdle(2)
+                .thenExecute(() -> {
+                    try {
+                        helper.assertTrue(
+                                PlacementTargeting.withinReach(a.getEyePosition(), a.blockInteractionRange(), center)
+                                        && a.mayBuild(),
+                                "the real player must be in reach with build permission for the legacy record");
+                        helper.assertTrue(
+                                placedFor(aConn, center).isEmpty() && placedFor(bConn, center).isEmpty(),
+                                "directly storing the legacy record must not emit a place payload");
+
+                        PlacementGeometryUpgradePayload request =
+                                new PlacementGeometryUpgradePayload(legacy, currentA);
+                        Optional<Placement> upgraded = PlacementService.upgradeGeometry(level, a, request);
+                        ItemPlacement expected = new ItemPlacement(
+                                center, legacy.stack(), transform, currentA, legacy.rememberOutline());
+                        helper.assertTrue(
+                                upgraded.isPresent() && upgraded.get().equals(expected),
+                                "the first upgrade must commit only the new geometry, got " + upgraded);
+                        ItemPlacement upgradedItem = (ItemPlacement) upgraded.get();
+                        helper.assertTrue(
+                                upgradedItem.geometry().equals(currentA)
+                                        && upgradedItem.geometry().revision() == ItemGeometry.CURRENT_REVISION
+                                        && upgradedItem.center().equals(legacy.center())
+                                        && upgradedItem.transform().equals(transform)
+                                        && upgradedItem.rememberOutline() == legacy.rememberOutline()
+                                        && upgradedItem.count() == legacy.count()
+                                        && ItemStack.isSameItemSameComponents(upgradedItem.stack(), legacy.stack()),
+                                "only geometry may change on the upgraded record, got " + upgradedItem);
+                        List<Placement> storedAtCenter = storage.placements().stream()
+                                .filter(placement -> placement.center().equals(center))
+                                .toList();
+                        helper.assertTrue(
+                                storedAtCenter.equals(List.of(expected)),
+                                "server storage must hold exactly the upgraded record once, got " + storedAtCenter);
+
+                        PlacementPlacedPayload expectedBroadcast = new PlacementPlacedPayload(expected, legacy);
+                        List<PlacementPlacedPayload> aPlaced = placedFor(aConn, center);
+                        List<PlacementPlacedPayload> bPlaced = placedFor(bConn, center);
+                        helper.assertTrue(
+                                aPlaced.equals(List.of(expectedBroadcast))
+                                        && bPlaced.equals(List.of(expectedBroadcast)),
+                                "both tracking clients must receive exactly one replacement broadcast with previous, got a="
+                                        + aPlaced + ", b=" + bPlaced);
+
+                        Optional<Placement> replay = PlacementService.upgradeGeometry(level, a, request);
+                        Optional<Placement> currentToCurrent = PlacementService.upgradeGeometry(
+                                level, a, new PlacementGeometryUpgradePayload(upgradedItem, currentB));
+                        Optional<Placement> staleOriginalOtherGeometry = PlacementService.upgradeGeometry(
+                                level, a, new PlacementGeometryUpgradePayload(legacy, currentB));
+                        helper.assertTrue(
+                                replay.isEmpty() && currentToCurrent.isEmpty()
+                                        && staleOriginalOtherGeometry.isEmpty(),
+                                "replayed original and current-to-current upgrades must all be rejected, got "
+                                        + replay + ", " + currentToCurrent + ", " + staleOriginalOtherGeometry);
+                        List<Placement> storedAfterRejections = storage.placements().stream()
+                                .filter(placement -> placement.center().equals(center))
+                                .toList();
+                        helper.assertTrue(
+                                storedAfterRejections.equals(List.of(expected))
+                                        && placedFor(aConn, center).equals(List.of(expectedBroadcast))
+                                        && placedFor(bConn, center).equals(List.of(expectedBroadcast)),
+                                "rejected upgrades must leave storage and both clients' broadcasts unchanged");
+                        helper.assertBlockPresent(Blocks.STONE, SUPPORT);
+                    } finally {
+                        cleanupCenterLayer(storage, center);
+                        level.getServer().getPlayerList().remove(a);
+                        level.getServer().getPlayerList().remove(b);
+                    }
+                })
+                .thenSucceed();
+    }
+
+    @GameTest(template = STRUCTURE, timeoutTicks = 200)
     public static void pointed_item_retrieval_is_atomic(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         BlockPos supportAbs = helper.absolutePos(SUPPORT);
@@ -982,6 +1082,152 @@ public final class PlacementSyncGameTests {
                 })
                 .thenExecute(() -> helper.getLevel().getServer().getPlayerList().remove(player))
                 .thenSucceed();
+    }
+
+    @GameTest(template = STRUCTURE, timeoutTicks = 200)
+    public static void retrieve_one_operates_on_ray_picked_same_center_record(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos supportAbs = helper.absolutePos(SUPPORT);
+        PlacementPos center = aboveCenter(supportAbs);
+        PlacementStorage storage = PlacementStorage.of(loadedChunk(helper, center));
+        // A is inserted first so a first-at-center lookup returns it, while B's taller box sits
+        // higher along the downward ray so the server re-pick strikes B. The eye must sit below
+        // the arena barrier lid at supportY+2 (bottom face supportY+2.0) and above B's top face
+        // (center y = supportY+1.5, plus 0.25 = supportY+1.75).
+        ItemGeometry aGeometry = new ItemGeometry(new Vec3(0.25, 0.125, 0.25), 1.0F);
+        ItemGeometry bGeometry = new ItemGeometry(new Vec3(0.25, 0.25, 0.25), 1.0F);
+        ItemPlacement a = new ItemPlacement(
+                center, new ItemStack(Items.APPLE, 5), PlacementTransform.IDENTITY, aGeometry, false);
+        ItemPlacement b = new ItemPlacement(
+                center, new ItemStack(Items.BREAD, 3), PlacementTransform.IDENTITY, bGeometry, false);
+        storage.add(a);
+        storage.add(b);
+        ServerPlayer player = login(helper, new CapturingConnection(), profile(), supportAbs, EYE_OFFSET);
+        player.setGameMode(GameType.SURVIVAL);
+
+        helper.startSequence()
+                .thenIdle(2)
+                .thenExecute(() -> {
+                    try {
+                        aim(player, supportAbs.getX() + 0.5, supportAbs.getY() + 1.9, supportAbs.getZ() + 0.5, 180.0F, 90.0F);
+                        PlacementTargeting.Target rayPick = PlacementTargeting.pick(
+                                level, player, player.pick(player.blockInteractionRange(), 1.0F, false))
+                                .orElse(null);
+                        helper.assertTrue(
+                                rayPick != null && rayPick.placement().equals(b),
+                                "the ray must strike B above the same-center A, got " + rayPick);
+
+                        Optional<Placement> retrieved = PlacementService.retrieveOne(
+                                level, player, new PlacementRetrieveRequestPayload(center));
+                        helper.assertTrue(
+                                retrieved.isPresent() && retrieved.get().equals(b),
+                                "retrieval must return the ray-picked record B, got " + retrieved);
+                        ItemPlacement bRemainder = new ItemPlacement(
+                                center, new ItemStack(Items.BREAD, 2),
+                                PlacementTransform.IDENTITY, bGeometry, false);
+                        helper.assertTrue(
+                                storage.placements().contains(a) && storage.placements().contains(bRemainder)
+                                        && storage.placements().stream()
+                                                .filter(p -> p.center().equals(center)).count() == 2,
+                                "only B may decrement to 2 while A stays count 5, got " + storage.placements());
+                        helper.assertTrue(
+                                player.getInventory().countItem(Items.BREAD) == 1
+                                        && player.getInventory().countItem(Items.APPLE) == 0,
+                                "only one bread and no apples may enter the inventory");
+                    } finally {
+                        cleanupCenterLayer(storage, center);
+                        helper.getLevel().getServer().getPlayerList().remove(player);
+                    }
+                })
+                .thenSucceed();
+    }
+
+    @GameTest(template = STRUCTURE, timeoutTicks = 200)
+    public static void targeted_stop_mismatch_clears_break_session(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        BlockPos supportAbs = helper.absolutePos(SUPPORT);
+        PlacementPos center = supportCenter(supportAbs);
+        PlacementStorage storage = PlacementStorage.of(loadedChunk(helper, center));
+        BlockPlacement target = new BlockPlacement(center, Blocks.FURNACE.defaultBlockState());
+        storage.add(target);
+
+        CapturingConnection aConn = new CapturingConnection();
+        ServerPlayer a = login(helper, aConn, profile(), supportAbs, EYE_OFFSET);
+        a.setGameMode(GameType.SURVIVAL);
+        a.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.DIAMOND_PICKAXE));
+        Runnable cleanup = () -> {
+            PlacementService.abortBreaking(a);
+            cleanupCenterLayer(storage, center);
+            helper.getLevel().getServer().getPlayerList().remove(a);
+        };
+
+        GameTestSequence sequence = helper.startSequence().thenIdle(2);
+        sequence = thenExecuteWithCleanup(sequence, () -> {
+            assertAimHitsSupport(helper, a, supportAbs);
+            a.setOnGround(true);
+            helper.assertTrue(
+                    PlacementService.startBreaking(level, a, target).isEmpty(),
+                    "START must open a tracked survival session");
+        }, cleanup);
+        // Positive control: after the mining delay a matching STOP breaks, proving the
+        // follow-up STOPs below would also break if their session had survived.
+        sequence = thenExecuteWithCleanup(sequence.thenIdle(30), () -> {
+            a.setOnGround(true);
+            helper.assertTrue(
+                    PlacementService.stopBreaking(level, a, target).isPresent(),
+                    "a matching STOP after the mining delay must break the target");
+            storage.add(target);
+        }, cleanup);
+        // Target mismatch: the claim differs from the session target while the ray still hits it.
+        sequence = thenExecuteWithCleanup(sequence, () -> {
+            assertAimHitsSupport(helper, a, supportAbs);
+            a.setOnGround(true);
+            helper.assertTrue(
+                    PlacementService.startBreaking(level, a, target).isEmpty(),
+                    "the second START must open a session");
+        }, cleanup);
+        sequence = thenExecuteWithCleanup(sequence.thenIdle(30), () -> {
+            a.setOnGround(true);
+            BlockPlacement wrongClaim = new BlockPlacement(center, Blocks.STONE.defaultBlockState());
+            helper.assertTrue(
+                    PlacementService.stopBreaking(level, a, wrongClaim).isEmpty(),
+                    "a wrong-target STOP must not break");
+            helper.assertTrue(
+                    PlacementService.stopBreaking(level, a).isEmpty(),
+                    "a target-mismatched STOP must clear the session so a later STOP cannot break");
+            helper.assertTrue(
+                    storage.placements().contains(target),
+                    "the target must remain stored after the target-mismatch session");
+        }, cleanup);
+        // Ray mismatch: the claim matches the session target, but the server ray misses it.
+        sequence = thenExecuteWithCleanup(sequence, () -> {
+            assertAimHitsSupport(helper, a, supportAbs);
+            a.setOnGround(true);
+            helper.assertTrue(
+                    PlacementService.startBreaking(level, a, target).isEmpty(),
+                    "the third START must open a session");
+        }, cleanup);
+        sequence = thenExecuteWithCleanup(sequence.thenIdle(30), () -> {
+            moveEye(a, supportAbs, OUT_OF_REACH_EYE_OFFSET);
+            helper.assertTrue(
+                    PlacementService.stopBreaking(level, a, target).isEmpty(),
+                    "an out-of-reach STOP must not break");
+        }, cleanup);
+        sequence.thenExecute(() -> {
+            try {
+                moveEye(a, supportAbs, EYE_OFFSET);
+                assertAimHitsSupport(helper, a, supportAbs);
+                a.setOnGround(true);
+                helper.assertTrue(
+                        PlacementService.stopBreaking(level, a, target).isEmpty(),
+                        "a ray-mismatched STOP must clear the session so a re-aimed STOP cannot break");
+                helper.assertTrue(
+                        storage.placements().contains(target),
+                        "the target must remain stored after the ray-mismatch session");
+            } finally {
+                cleanup.run();
+            }
+        }).thenSucceed();
     }
 
     @GameTest(template = STRUCTURE, timeoutTicks = 200)
@@ -2438,7 +2684,33 @@ public final class PlacementSyncGameTests {
         return helper.getLevel().getChunk(chunkPos.x, chunkPos.z);
     }
 
-    /** The stored item record at the exact center, or null — the retrieveOne storedAt lookup. */
+    /** Removes every placement and outline this test left at its own exact anchor center. */
+    private static void cleanupCenterLayer(PlacementStorage storage, PlacementPos center) {
+        for (Placement placed : storage.placements()) {
+            if (placed.center().equals(center)) {
+                storage.remove(placed);
+            }
+        }
+        for (PlacementOutline outline : storage.outlines()) {
+            if (outline.center().equals(center)) {
+                storage.removeOutline(outline);
+            }
+        }
+    }
+
+    private static GameTestSequence thenExecuteWithCleanup(
+            GameTestSequence sequence, Runnable body, Runnable cleanup) {
+        return sequence.thenExecute(() -> {
+            try {
+                body.run();
+            } catch (RuntimeException | Error failure) {
+                cleanup.run();
+                throw failure;
+            }
+        });
+    }
+
+    /** The first stored item record at the exact center, or null. */
     private static ItemPlacement storedItemAt(GameTestHelper helper, PlacementPos center) {
         for (Placement placement : PlacementStorage.of(loadedChunk(helper, center)).placements()) {
             if (placement instanceof ItemPlacement item && placement.center().equals(center)) {

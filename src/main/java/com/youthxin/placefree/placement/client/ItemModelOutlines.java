@@ -24,6 +24,12 @@ final class ItemModelOutlines {
     private ItemModelOutlines() {
     }
 
+    /**
+     * Selection outline for the placement's model, in origin-centered local space. Generated sprite
+     * models prefer the alpha-mask silhouette outline ({@link ItemAlphaGeometry#outline()}) so only
+     * the sprite boundary is drawn rather than every side strip; when alpha extraction fails or the
+     * model has no generated sprite sides, falls back to {@link ItemOutlineGeometry#fromQuads}.
+     */
     static ItemOutlineGeometry get(ItemPlacement placement, ClientLevel level) {
         ItemGeometry geometry = placement.geometry();
         if (geometry == null || placement.stack().isEmpty()) {
@@ -43,7 +49,17 @@ final class ItemModelOutlines {
             }
         }
         List<BakedQuad> quads = ItemModelEngine.captureNormalizedQuads(placement, level);
-        ItemOutlineGeometry outline = ItemOutlineGeometry.fromQuads(quads, shape.hasGeneratedSpriteSides());
+        boolean spriteSides = shape.hasGeneratedSpriteSides();
+        ItemOutlineGeometry outline = null;
+        if (spriteSides) {
+            ItemAlphaGeometry alpha = ItemAlphaGeometry.fromQuads(quads);
+            if (alpha != null) {
+                outline = alpha.outline();
+            }
+        }
+        if (outline == null) {
+            outline = ItemOutlineGeometry.fromQuads(quads, spriteSides);
+        }
         synchronized (CACHE) {
             CACHE.put(key, outline);
         }

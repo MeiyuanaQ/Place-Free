@@ -393,6 +393,89 @@ public final class BasicBlockPlacementGameTests {
     }
 
     @GameTest(template = STRUCTURE, timeoutTicks = 100)
+    public static void repeated_targeted_item_start_does_not_retrieve_next_stacked_item(GameTestHelper helper) {
+        Player breaker = GameTestPlayers.mock(helper, GameType.SURVIVAL);
+        breaker.getInventory().clearContent();
+        BlockPos supportAbs = helper.absolutePos(SUPPORT);
+        // Two 1-block-tall item boxes stacked along the same downward ray above the arena's
+        // barrier lid (lid top = supportAbs.y + 3.0, eye = supportAbs.y + 6.5): A spans
+        // [support+5, support+6] and B spans [support+4, support+5] relative to supportAbs.y,
+        // so neither the lid nor its top face shadows B after A is removed.
+        PlacementPos centerA = new PlacementPos(
+                supportAbs.getX() * UNITS_PER_BLOCK + 32,
+                supportAbs.getY() * UNITS_PER_BLOCK + 352,
+                supportAbs.getZ() * UNITS_PER_BLOCK + 32);
+        PlacementPos centerB = new PlacementPos(
+                supportAbs.getX() * UNITS_PER_BLOCK + 32,
+                supportAbs.getY() * UNITS_PER_BLOCK + 288,
+                supportAbs.getZ() * UNITS_PER_BLOCK + 32);
+        LevelChunk chunk = loadedChunk(helper, centerA);
+        PlacementStorage storage = PlacementStorage.of(chunk);
+        ItemPlacement a = new ItemPlacement(centerA, new ItemStack(Items.APPLE, 3));
+        ItemPlacement b = new ItemPlacement(centerB, new ItemStack(Items.BREAD, 4));
+        storage.add(a);
+        storage.add(b);
+
+        breaker.moveTo(
+                supportAbs.getX() + 0.5,
+                supportAbs.getY() + 6.5 - breaker.getEyeHeight(),
+                supportAbs.getZ() + 0.5,
+                180.0F,
+                90.0F);
+        breaker.setYHeadRot(breaker.getYRot());
+        PlacementTargeting.Target initial = PlacementTargeting.pick(
+                helper.getLevel(), breaker, breaker.pick(breaker.blockInteractionRange(), 1.0F, false))
+                .orElse(null);
+        helper.assertTrue(
+                initial != null && initial.placement().equals(a),
+                "the nearer stacked placement A must win the initial ray pick, got " + initial);
+
+        Optional<Placement> first = PlacementService.startBreaking(helper.getLevel(), breaker, a);
+        helper.assertTrue(
+                first.isPresent() && first.get().equals(a),
+                "the first targeted START must retrieve A, got " + first);
+        helper.assertTrue(
+                !storage.placements().contains(a) && storage.placements().contains(b),
+                "only A may be removed by the first START, got " + storage.placements());
+        helper.assertTrue(
+                breaker.getInventory().countItem(Items.APPLE) == 3
+                        && breaker.getInventory().countItem(Items.BREAD) == 0,
+                "only A's stack may enter the inventory on the first START");
+
+        // With A gone the live server ray now picks B; a repeated START naming A must not use that
+        // fresh re-pick to retrieve B behind it.
+        PlacementTargeting.Target afterA = PlacementTargeting.pick(
+                helper.getLevel(), breaker, breaker.pick(breaker.blockInteractionRange(), 1.0F, false))
+                .orElse(null);
+        helper.assertTrue(
+                afterA != null && afterA.placement().equals(b),
+                "after removing A the server ray naturally re-picks B, got " + afterA);
+
+        int sizeAfterFirst = storage.placements().size();
+        Optional<Placement> repeated = PlacementService.startBreaking(helper.getLevel(), breaker, a);
+        helper.assertTrue(repeated.isEmpty(), "repeating START for already-removed A must be rejected");
+        helper.assertTrue(
+                storage.placements().contains(b) && storage.placements().size() == sizeAfterFirst,
+                "repeating START for A must leave stacked B and storage size untouched, got "
+                        + storage.placements());
+        helper.assertTrue(
+                breaker.getInventory().countItem(Items.BREAD) == 0
+                        && breaker.getInventory().countItem(Items.APPLE) == 3,
+                "repeating START for A must not put B's stack into the inventory");
+
+        // Target binding rejects only the stale claim, not an explicit claim for B's live target.
+        Optional<Placement> targetedB = PlacementService.startBreaking(helper.getLevel(), breaker, b);
+        helper.assertTrue(
+                targetedB.isPresent() && targetedB.get().equals(b),
+                "an explicit START naming B must still retrieve B, got " + targetedB);
+        helper.assertTrue(
+                !storage.placements().contains(b)
+                        && breaker.getInventory().countItem(Items.BREAD) == 4,
+                "targeted B retrieval must remove B and return its 4 bread");
+        helper.succeed();
+    }
+
+    @GameTest(template = STRUCTURE, timeoutTicks = 100)
     public static void pointed_placement_breaks_before_vanilla_block(GameTestHelper helper) {
         Player player = GameTestPlayers.mock(helper, GameType.CREATIVE);
         BlockPos supportAbs = helper.absolutePos(SUPPORT);

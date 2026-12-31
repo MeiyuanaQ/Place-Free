@@ -29,8 +29,8 @@ import org.junit.jupiter.api.Test;
 /**
  * Atomic record sync slice: replace swaps one exact stored record in place (the index and
  * insertion order survive, only success marks the chunk unsaved, item records match by value
- * rather than stack identity), and the client upsert updates the record at an existing center
- * in place while a new center appends — repeated placed packets never stack duplicates.
+ * rather than stack identity). Client upsert ({@code addOrReplace}) is idempotent only for an
+ * equal full record; distinct records sharing one center coexist instead of overwriting.
  */
 class PlacementStorageTest {
     @BeforeAll
@@ -124,38 +124,65 @@ class PlacementStorageTest {
     }
 
     @Test
-    void addOrReplaceUpdatesTheExistingCenterInPlace() {
+    void addOrReplaceEqualRecordIsIdempotentInPlace() {
         ChunkAccess chunk = chunk();
         PlacementPos center = new PlacementPos(8, 64, 8);
         BlockPlacement first = new BlockPlacement(center, Blocks.STONE.defaultBlockState());
         BlockPlacement other = new BlockPlacement(new PlacementPos(16, 64, 8), Blocks.STONE.defaultBlockState());
         PlacementStorage storage = new PlacementStorage(chunk, List.of(first, other), List.of());
-        BlockPlacement updated = first.withState(Blocks.DIRT.defaultBlockState());
 
-        storage.addOrReplace(updated);
-        assertEquals(List.of(updated, other), storage.placements());
+        // A distinct instance equal by value (not by center) is a no-op on list content/order.
+        BlockPlacement equalCopy = new BlockPlacement(center, Blocks.STONE.defaultBlockState());
+        storage.addOrReplace(equalCopy);
+        assertEquals(List.of(first, other), storage.placements());
 
-        // The upsert key is the center alone: a different record kind at the same center still
-        // updates in place instead of appending.
-        ItemPlacement itemForm = new ItemPlacement(center, new ItemStack(Items.STONE));
-        storage.addOrReplace(itemForm);
-        assertEquals(List.of(itemForm, other), storage.placements());
-        assertTrue(chunk.isUnsaved());
+        // Item records compare by value even when the ItemStack instance is fresh.
+        ItemPlacement item = new ItemPlacement(center, new ItemStack(Items.STONE, 3));
+        PlacementStorage itemStorage = new PlacementStorage(chunk, List.of(item, other), List.of());
+        itemStorage.addOrReplace(new ItemPlacement(center, new ItemStack(Items.STONE, 3)));
+        assertEquals(List.of(item, other), itemStorage.placements());
     }
 
     @Test
-    void addOrReplaceAppendsOnlyNewCenters() {
+    void addOrReplaceEqualRecordLeavesSameCenterPeersUntouched() {
         ChunkAccess chunk = chunk();
-        BlockPlacement existing = new BlockPlacement(new PlacementPos(8, 64, 8), Blocks.STONE.defaultBlockState());
-        PlacementStorage storage = new PlacementStorage(chunk, List.of(existing), List.of());
-        BlockPlacement added = new BlockPlacement(new PlacementPos(16, 64, 8), Blocks.STONE.defaultBlockState());
+        PlacementPos center = new PlacementPos(8, 64, 8);
+        BlockPlacement block = new BlockPlacement(center, Blocks.STONE.defaultBlockState());
+        ItemPlacement apples3 = new ItemPlacement(center, new ItemStack(Items.STONE, 3));
+        ItemPlacement apples5 = new ItemPlacement(center, new ItemStack(Items.STONE, 5));
+        PlacementStorage storage = new PlacementStorage(chunk, List.of(block, apples3, apples5), List.of());
 
-        storage.addOrReplace(added);
-        // A repeated packet for the same center replaces in place; it never stacks a duplicate.
-        storage.addOrReplace(added.withState(Blocks.DIRT.defaultBlockState()));
+        // Matching the middle/last equal record must not overwrite an earlier same-center peer.
+        storage.addOrReplace(new ItemPlacement(center, new ItemStack(Items.STONE, 5)));
+        assertEquals(List.of(block, apples3, apples5), storage.placements());
+        storage.addOrReplace(new ItemPlacement(center, new ItemStack(Items.STONE, 3)));
+        assertEquals(List.of(block, apples3, apples5), storage.placements());
+        storage.addOrReplace(new BlockPlacement(center, Blocks.STONE.defaultBlockState()));
+        assertEquals(List.of(block, apples3, apples5), storage.placements());
+    }
+
+    @Test
+    void addOrReplaceCoexistsDifferentRecordsAtSameCenter() {
+        ChunkAccess chunk = chunk();
+        PlacementPos center = new PlacementPos(8, 64, 8);
+        BlockPlacement stone = new BlockPlacement(center, Blocks.STONE.defaultBlockState());
+        BlockPlacement elsewhere = new BlockPlacement(new PlacementPos(16, 64, 8), Blocks.STONE.defaultBlockState());
+        PlacementStorage storage = new PlacementStorage(chunk, List.of(stone, elsewhere), List.of());
+
+        // Same center, different record kind or content: appends instead of overwriting.
+        ItemPlacement itemForm = new ItemPlacement(center, new ItemStack(Items.STONE));
+        storage.addOrReplace(itemForm);
+        BlockPlacement dirt = new BlockPlacement(center, Blocks.DIRT.defaultBlockState());
+        storage.addOrReplace(dirt);
+        ItemPlacement largerStack = new ItemPlacement(center, new ItemStack(Items.STONE, 4));
+        storage.addOrReplace(largerStack);
+        BlockPlacement newCenter = new BlockPlacement(
+                new PlacementPos(24, 64, 8), Blocks.STONE.defaultBlockState());
+        storage.addOrReplace(newCenter);
 
         assertEquals(
-                List.of(existing, added.withState(Blocks.DIRT.defaultBlockState())), storage.placements());
+                List.of(stone, elsewhere, itemForm, dirt, largerStack, newCenter),
+                storage.placements());
         assertTrue(chunk.isUnsaved());
     }
 }

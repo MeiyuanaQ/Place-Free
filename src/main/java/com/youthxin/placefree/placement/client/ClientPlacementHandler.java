@@ -35,10 +35,25 @@ public final class ClientPlacementHandler {
         if (chunk == null) {
             return;
         }
-        // Single-record sync: an existing record at this center updates in place; only a new
-        // center appends, so repeated interactions never stack duplicates.
-        PlacementStorage.of(chunk).addOrReplace(placement);
-        markDirty(minecraft, center);
+        if (applyPlaced(PlacementStorage.of(chunk), payload)) {
+            markDirty(minecraft, center);
+        }
+    }
+
+    /**
+     * Pure storage half of single-record sync: a payload carrying {@code previous} replaces
+     * exactly that stored record, and is a no-op when it is already absent (e.g. duplicate
+     * delivery or an earlier snapshot), so same-center peers are never guessed and deleted and
+     * a replacement is never appended as a duplicate. Without {@code previous} it is an
+     * idempotent add-or-append via {@link PlacementStorage#addOrReplace}.
+     */
+    static boolean applyPlaced(PlacementStorage storage, PlacementPlacedPayload payload) {
+        Placement previous = payload.previous();
+        if (previous != null) {
+            return storage.replace(previous, payload.placement());
+        }
+        storage.addOrReplace(payload.placement());
+        return true;
     }
 
     public static void receive(PlacementBrokenPayload payload) {

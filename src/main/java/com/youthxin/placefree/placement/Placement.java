@@ -11,7 +11,7 @@ public sealed interface Placement permits BlockPlacement, ItemPlacement {
 
     PlacementTransform transform();
 
-    /** The placement's untransformed local box, shared by picking, collision and face culling. */
+    /** The untransformed coarse local box for collision, fallback picking and face culling. */
     PlacementShape.LocalBox localBox();
 
     /** Persistent marker: removing this placement leaves a remembered outline behind. */
